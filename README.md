@@ -1,4 +1,4 @@
-# USD Asset Managent API (usd-ams-api)
+# USD Asset Management API (usd-ams-api)
 
 [![CI Workflow](https://github.com/BZaldua/usd-ams-api/actions/workflows/ci_workflow.yaml/badge.svg?branch=main)](https://github.com/BZaldua/usd-ams-api/actions/workflows/ci_workflow.yaml)
 
