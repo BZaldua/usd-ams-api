@@ -33,18 +33,26 @@ def mock_upload_file():
 
 
 def test_to_asset(mapper):
+    # Arrange
     dto = AssetCreateDTO(name="Hero", type="character")
+
+    # Act
     result = mapper.to_asset(dto)
 
+    # Assert
     assert isinstance(result, Asset)
     assert result.name == "Hero"
     assert result.type == "character"
 
 
 def test_to_asset_create_response_dto(mapper):
+    # Arrange
     domain = Asset(id=1, name="Chair", type="prop")
+
+    # Act
     result = mapper.to_asset_create_response_dto(domain)
 
+    # Assert
     assert isinstance(result, AssetCreateResponseDTO)
     assert result.id == 1
     assert result.name == "Chair"
@@ -52,12 +60,16 @@ def test_to_asset_create_response_dto(mapper):
 
 
 def test_to_asset_list_response_dto(mapper):
+    # Arrange
     assets = [
         Asset(id=1, name="Tree", type="prop"),
         Asset(id=2, name="Train", type="prop"),
     ]
+
+    # Act
     result = mapper.to_asset_list_response_dto(assets)
 
+    # Assert
     assert isinstance(result, AssetListResponseDTO)
     assert len(result.assets) == 2
     assert isinstance(result.assets[0], AssetCreateResponseDTO)
@@ -65,8 +77,10 @@ def test_to_asset_list_response_dto(mapper):
 
 
 def test_to_file_input(mapper, mock_upload_file):
+    # Act
     result = mapper.to_file_input(mock_upload_file)
 
+    # Assert
     assert isinstance(result, FileInput)
     assert result.filename == "geo.usd"
     assert result.content == "fake_binary_content"
@@ -75,11 +89,15 @@ def test_to_file_input(mapper, mock_upload_file):
 
 
 def test_to_publish(mapper, mock_upload_file):
+    # Arrange
     dto = AssetPublishDTO(author="John Doe")
+
+    # Act
     result = mapper.to_publish(
         asset_id=10, task_id=20, file=mock_upload_file, asset_content=dto
     )
 
+    # Assert
     assert isinstance(result, Publish)
     assert result.asset.id == 10
     assert result.task.id == 20
@@ -88,6 +106,7 @@ def test_to_publish(mapper, mock_upload_file):
 
 
 def test_to_asset_publish_response_dto(mapper, task_mapper_mock):
+    # Arrange
     domain_asset = Asset(id=1, name="Asset", type="other")
     domain_task = Task(id=2)
     domain_publish = Publish(
@@ -100,8 +119,10 @@ def test_to_asset_publish_response_dto(mapper, task_mapper_mock):
     mock_task_type_dto = MagicMock(spec=TaskTypeResponseDTO)
     task_mapper_mock.to_task_types_response_dto.return_value = mock_task_type_dto
 
+    # Act
     result = mapper.to_asset_publish_response_dto(domain_publish)
 
+    # Assert
     assert isinstance(result, AssetPublishResponseDTO)
     assert result.author == "Jane Doe"
     assert result.version == 1
@@ -110,6 +131,7 @@ def test_to_asset_publish_response_dto(mapper, task_mapper_mock):
 
 
 def test_to_asset_version_dto(mapper):
+    # Arrange
     domain_publish = Publish(
         asset=MagicMock(),
         task=MagicMock(),
@@ -117,14 +139,18 @@ def test_to_asset_version_dto(mapper):
         author="Alice",
         version=2,
     )
+
+    # Act
     result = mapper.to_asset_version_dto(domain_publish)
 
+    # Assert
     assert isinstance(result, AssetVersionDTO)
     assert result.version == 2
     assert result.author == "Alice"
 
 
 def test_to_asset_versions_response_dto(mapper, task_mapper_mock):
+    # Arrange
     domain_asset = Asset(id=5, name="Asset", type="type")
     domain_task = Task(id=8, name="task")
     publish_lst = [
@@ -140,8 +166,10 @@ def test_to_asset_versions_response_dto(mapper, task_mapper_mock):
     mock_task_dto = MagicMock(spec=TaskTypeResponseDTO)
     task_mapper_mock.to_task_type_response_dto.return_value = mock_task_dto
 
+    # Act
     result = mapper.to_asset_versions_response_dto(publish_lst)
 
+    # Assert
     assert isinstance(result, AssetVersionsResponseDTO)
     assert len(result.versions) == 2
     assert [v.version for v in result.versions] == [1, 2]
