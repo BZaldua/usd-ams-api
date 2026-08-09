@@ -1,7 +1,6 @@
 # USD Asset Managent API (usd-ams-api)
 
 [![CI Workflow](https://github.com/BZaldua/usd-ams-api/actions/workflows/ci_workflow.yaml/badge.svg?branch=main)](https://github.com/BZaldua/usd-ams-api/actions/workflows/ci_workflow.yaml)
-![Dependabot](https://shields.io)
 
 A modern, high-performance **Pipeline Asset Management API** built to bridge DCC applications (Maya, Houdini, Blender, ...) with an automated OpenUSD versioning and rendering ecosystem. 
 
