@@ -31,16 +31,20 @@ def mock_tasks_list():
 
 
 def test_to_task_type_response_dto_success(mapper, mock_task):
+    # Act
     result = mapper.to_task_type_response_dto(mock_task)
 
+    # Assert
     assert isinstance(result, TaskTypeResponseDTO)
     assert result.id == 1
     assert result.task == "Task"
 
 
 def test_to_task_types_response_dto_success(mapper, mock_tasks_list):
+    # Act
     result = mapper.to_task_types_response_dto(mock_tasks_list)
 
+    # Assert
     assert isinstance(result, TaskTypesResponseDTO)
     assert len(result.tasks) == 2
     assert all(isinstance(t, TaskTypeResponseDTO) for t in result.tasks)
@@ -49,7 +53,9 @@ def test_to_task_types_response_dto_success(mapper, mock_tasks_list):
 
 
 def test_to_task_types_response_dto_empty_list(mapper):
+    # Act
     result = mapper.to_task_types_response_dto([])
 
+    # Assert
     assert isinstance(result, TaskTypesResponseDTO)
     assert len(result.tasks) == 0
