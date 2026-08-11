@@ -18,4 +18,6 @@ class RenderAssetVersionSelectorDTO(BaseModel):
 class RenderCreateDTO(BaseModel):
     priority: str = Field(..., description="Priorization", examples=["HIGH"])
     author: str = Field(..., description="Author or requester", examples=["John Doe"])
-    assets: RenderAssetVersionSelectorDTO = Field(description="Asset versions selector")
+    assets_version_selector: RenderAssetVersionSelectorDTO = Field(
+        description="Assets version selector"
+    )

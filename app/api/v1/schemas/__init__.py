@@ -4,7 +4,7 @@ from .asset_list_response_dto import AssetListResponseDTO
 from .asset_publish_dto import AssetPublishDTO
 from .asset_publish_response_dto import AssetPublishResponseDTO
 from .asset_versions_response_dto import AssetVersionDTO, AssetVersionsResponseDTO
-from .render_create_dto import RenderCreateDTO
+from .render_create_dto import RenderAssetVersionSelectorDTO, RenderCreateDTO
 from .render_create_response_dto import RenderCreateResponseDTO
 from .render_task_status_response_dto import RenderTaskStatusResponseDTO
 from .render_task_update_dto import RenderTaskUpdateDTO
@@ -25,4 +25,5 @@ __all__ = [
     "RenderCreateDTO",
     "RenderTaskUpdateDTO",
     "RenderCreateResponseDTO",
+    "RenderAssetVersionSelectorDTO",
 ]

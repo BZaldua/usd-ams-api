@@ -1,5 +1,5 @@
 class MockAsset:
-    def __init__(self, id, name, type):
+    def __init__(self, id: int, name=None, type=None):
         self.id = id
         self.name = name
         self.type = type
