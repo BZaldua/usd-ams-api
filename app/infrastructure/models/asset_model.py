@@ -1,7 +1,7 @@
 from sqlalchemy import Column, Integer, String
 from sqlalchemy.orm import relationship
 
-from app.infrastructure.database.base import Base
+from app.infrastructure.models.base import Base
 
 
 class AssetModel(Base):

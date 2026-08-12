@@ -17,7 +17,7 @@ database_url = os.getenv("DATABASE_URL")
 if database_url:
     config.set_main_option("sqlalchemy.url", database_url)
 
-from app.infrastructure.database import AssetModel, Base, PublishModel, TaskModel
+from app.infrastructure.models import AssetModel, Base, PublishModel, TaskModel
 
 target_metadata = Base.metadata
 

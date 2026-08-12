@@ -5,7 +5,7 @@ import pytest
 
 from app.domain import Asset, FileInput, Publish, Task
 from app.domain.exceptions import NoFilteredContentFoundException
-from app.infrastructure.database import PublishModel
+from app.infrastructure.models import PublishModel
 from app.services.publish_service import _API_BASE_URL, _USDA_TEMPLATE, PublishService
 
 

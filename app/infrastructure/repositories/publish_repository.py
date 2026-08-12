@@ -1,7 +1,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from app.infrastructure.database import PublishModel
+from app.infrastructure.models import PublishModel
 from app.infrastructure.repositories.base import BaseRepository
 
 
