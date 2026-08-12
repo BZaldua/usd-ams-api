@@ -5,7 +5,7 @@ from urllib3.response import HTTPResponse
 
 from app.domain import Publish
 from app.domain.exceptions import NoFilteredContentFoundException
-from app.infrastructure.database import PublishModel
+from app.infrastructure.models import PublishModel
 from app.infrastructure.repositories import ObjectStorageRepository, PublishRepository
 
 from .asset_service import AssetService

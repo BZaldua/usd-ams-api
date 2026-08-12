@@ -4,7 +4,7 @@ import pytest
 
 from app.domain import Asset
 from app.domain.exceptions import AssetNotFoundException
-from app.infrastructure.database import AssetModel
+from app.infrastructure.models import AssetModel
 from app.services import AssetService
 
 
