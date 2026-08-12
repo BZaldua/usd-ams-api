@@ -2,7 +2,7 @@ from dishka.integrations.fastapi import FromDishka, inject
 from fastapi import APIRouter, Depends, Query, UploadFile, status
 from fastapi.responses import StreamingResponse
 
-from app.api.v1.mappers import AssetMapper
+from app.api.v1.mappers import AssetDtoMapper
 from app.api.v1.schemas import (
     AssetCreateDTO,
     AssetCreateResponseDTO,
@@ -27,7 +27,7 @@ router = APIRouter()
 async def add_asset(
     asset_dto: AssetCreateDTO,
     asset_service: FromDishka[AssetService],
-    asset_mapper: FromDishka[AssetMapper],
+    asset_mapper: FromDishka[AssetDtoMapper],
 ):
     new_asset: Asset = asset_mapper.to_asset(asset_dto)
     result = await asset_service.create(new_asset)
@@ -39,7 +39,7 @@ async def add_asset(
 )
 @inject
 async def get_all_assets(
-    asset_service: FromDishka[AssetService], asset_mapper: FromDishka[AssetMapper]
+    asset_service: FromDishka[AssetService], asset_mapper: FromDishka[AssetDtoMapper]
 ):
     assets = await asset_service.get_all()
     return asset_mapper.to_asset_list_response_dto(assets)
@@ -53,7 +53,7 @@ async def get_all_assets(
 @inject
 async def publish_asset(
     publish_service: FromDishka[PublishService],
-    asset_mapper: FromDishka[AssetMapper],
+    asset_mapper: FromDishka[AssetDtoMapper],
     asset_id: int,
     task_id: int,
     asset_content: AssetPublishDTO = Depends(AssetPublishDTO.as_form),
@@ -74,7 +74,7 @@ async def get_published_asset_versions(
     asset_id: int,
     task_id: int,
     publish_service: FromDishka[PublishService],
-    asset_mapper: FromDishka[AssetMapper],
+    asset_mapper: FromDishka[AssetDtoMapper],
 ):
     published_assets = await publish_service.get_by_task_and_asset(task_id, asset_id)
     return asset_mapper.to_asset_versions_response_dto(published_assets)

@@ -4,14 +4,14 @@ from utils import MockAsset, MockPublish, MockTask
 
 
 @pytest.mark.asyncio
-async def test_add_asset_success(client, asset_service_mock, asset_mapper_mock):
+async def test_add_asset_success(client, asset_service_mock, asset_dto_mapper_mock):
     # Arrange
     payload = {"name": "Grass", "type": "Texture"}
     mocked_asset = MockAsset(id=1, name="Grass", type="Texture")
 
-    asset_mapper_mock.to_asset.return_value = mocked_asset
+    asset_dto_mapper_mock.to_asset.return_value = mocked_asset
     asset_service_mock.create.return_value = mocked_asset
-    asset_mapper_mock.to_asset_create_response_dto.return_value = {
+    asset_dto_mapper_mock.to_asset_create_response_dto.return_value = {
         "id": 1,
         "name": "Grass",
         "type": "Texture",
@@ -29,14 +29,16 @@ async def test_add_asset_success(client, asset_service_mock, asset_mapper_mock):
 
 
 @pytest.mark.asyncio
-async def test_get_all_assets_success(client, asset_service_mock, asset_mapper_mock):
+async def test_get_all_assets_success(
+    client, asset_service_mock, asset_dto_mapper_mock
+):
     # Arrange
     mocked_assets = [
         MockAsset(id=1, name="Asset A", type="Character"),
         MockAsset(id=2, name="Asset B", type="Prop"),
     ]
     asset_service_mock.get_all.return_value = mocked_assets
-    asset_mapper_mock.to_asset_list_response_dto.return_value = {
+    asset_dto_mapper_mock.to_asset_list_response_dto.return_value = {
         "assets": [
             {"id": 1, "name": "Asset A", "type": "Character"},
             {"id": 2, "name": "Asset B", "type": "Prop"},
@@ -55,7 +57,9 @@ async def test_get_all_assets_success(client, asset_service_mock, asset_mapper_m
 
 
 @pytest.mark.asyncio
-async def test_publish_asset_success(client, publish_service_mock, asset_mapper_mock):
+async def test_publish_asset_success(
+    client, publish_service_mock, asset_dto_mapper_mock
+):
     # Arrange
     mock_publish = MockPublish(
         asset=MockAsset(id=10, name="Hero", type="Mesh"),
@@ -64,9 +68,9 @@ async def test_publish_asset_success(client, publish_service_mock, asset_mapper_
         author="John Doe",
     )
 
-    asset_mapper_mock.to_publish.return_value = mock_publish
+    asset_dto_mapper_mock.to_publish.return_value = mock_publish
     publish_service_mock.create.return_value = mock_publish
-    asset_mapper_mock.to_asset_publish_response_dto.return_value = {
+    asset_dto_mapper_mock.to_asset_publish_response_dto.return_value = {
         "id": 1,
         "version": 1,
         "author": "John Doe",
@@ -97,7 +101,7 @@ async def test_publish_asset_success(client, publish_service_mock, asset_mapper_
 
 @pytest.mark.asyncio
 async def test_get_published_asset_versions_success(
-    client, publish_service_mock, asset_mapper_mock
+    client, publish_service_mock, asset_dto_mapper_mock
 ):
     # Arrange
     asset_obj = MockAsset(id=20, name="Hero", type="Character")
@@ -108,7 +112,7 @@ async def test_get_published_asset_versions_success(
     ]
 
     publish_service_mock.get_by_task_and_asset.return_value = mocked_publishes
-    asset_mapper_mock.to_asset_versions_response_dto.return_value = {
+    asset_dto_mapper_mock.to_asset_versions_response_dto.return_value = {
         "asset": {"id": 20, "name": "Hero", "type": "Character"},
         "task": {"id": 7, "task": "Animation"},
         "versions": [
@@ -134,7 +138,7 @@ async def test_get_published_asset_versions_success(
 
 @pytest.mark.asyncio
 async def test_download_asset_endpoint_success(
-    client, publish_service_mock, asset_mapper_mock
+    client, publish_service_mock, asset_dto_mapper_mock
 ):
     # Arrange
     asset_id = 10
@@ -167,7 +171,7 @@ async def test_download_asset_endpoint_success(
 
 @pytest.mark.asyncio
 async def test_compose_asset_endpoint_success_with_defaults(
-    client, publish_service_mock, asset_mapper_mock
+    client, publish_service_mock, asset_dto_mapper_mock
 ):
     # Arrange
     asset_id = 42
@@ -198,7 +202,7 @@ async def test_compose_asset_endpoint_success_with_defaults(
 
 @pytest.mark.asyncio
 async def test_compose_asset_endpoint_success_with_query_params(
-    client, publish_service_mock, asset_mapper_mock
+    client, publish_service_mock, asset_dto_mapper_mock
 ):
     # Arrange
     asset_id = 7

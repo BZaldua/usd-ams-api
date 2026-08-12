@@ -2,7 +2,7 @@ from dishka import Provider, Scope, provide
 from minio import Minio
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .api.v1.mappers import AssetMapper, TaskMapper
+from .api.v1.mappers import AssetDtoMapper, TaskDtoMapper
 from .config.database import get_db
 from .config.objejct_storage import ObjectStorageConfig
 from .infrastructure.repositories import (
@@ -67,9 +67,9 @@ class AppProvider(Provider):
         )
 
     @provide(scope=Scope.APP)
-    def get_task_mapper(self) -> TaskMapper:
-        return TaskMapper()
+    def get_task_mapper(self) -> TaskDtoMapper:
+        return TaskDtoMapper()
 
     @provide(scope=Scope.APP)
-    def get_asset_mapper(self, task_mapper: TaskMapper) -> AssetMapper:
-        return AssetMapper(task_mapper=task_mapper)
+    def get_asset_mapper(self, task_mapper: TaskDtoMapper) -> AssetDtoMapper:
+        return AssetDtoMapper(task_mapper=task_mapper)
