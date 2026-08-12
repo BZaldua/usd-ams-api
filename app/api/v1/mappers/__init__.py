@@ -1,5 +1,5 @@
-from .asset_mapper import AssetMapper
-from .render_mapper import RenderMapper
-from .task_mapper import TaskMapper
+from .asset_dto_mapper import AssetDtoMapper
+from .render_dto_mapper import RenderDtoMapper
+from .task_dto_mapper import TaskDtoMapper
 
-__all__ = ["AssetMapper", "TaskMapper", "RenderMapper"]
+__all__ = ["AssetDtoMapper", "TaskDtoMapper", "RenderDtoMapper"]

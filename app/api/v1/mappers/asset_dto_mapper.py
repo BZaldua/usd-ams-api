@@ -11,12 +11,12 @@ from app.api.v1.schemas import (
 )
 from app.domain import Asset, FileInput, Publish, Task
 
-from .task_mapper import TaskMapper
+from .task_dto_mapper import TaskDtoMapper
 
 
-class AssetMapper:
+class AssetDtoMapper:
 
-    def __init__(self, task_mapper: TaskMapper):
+    def __init__(self, task_mapper: TaskDtoMapper):
         self.task_mapper = task_mapper
 
     def to_asset(self, dto: AssetCreateDTO) -> Asset:

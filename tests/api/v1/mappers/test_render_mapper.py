@@ -3,7 +3,7 @@ from datetime import datetime
 import pytest
 from utils import MockAsset, MockPublish, MockTask
 
-from app.api.v1.mappers import RenderMapper
+from app.api.v1.mappers import RenderDtoMapper
 from app.api.v1.schemas import (
     RenderAssetVersionSelectorDTO,
     RenderCreateDTO,
@@ -15,7 +15,7 @@ from app.domain import Render, RenderPriority, RenderStatus
 
 @pytest.fixture
 def mapper():
-    return RenderMapper()
+    return RenderDtoMapper()
 
 
 @pytest.fixture
@@ -99,7 +99,7 @@ def test_to_render_with_some_versions_set(mapper, base_dto, mocker):
 
     mock_asset_instance = MockAsset(id=asset_id)
     mocker.patch(
-        "app.api.v1.mappers.render_mapper.Asset", return_value=mock_asset_instance
+        "app.api.v1.mappers.render_dto_mapper.Asset", return_value=mock_asset_instance
     )
 
     # Act
@@ -126,7 +126,8 @@ def test_to_render_with_no_versions_selected(mapper, base_dto, mocker):
     # Arrange
     asset_id = 100
     mocker.patch(
-        "app.api.v1.mappers.render_mapper.Asset", return_value=MockAsset(id=asset_id)
+        "app.api.v1.mappers.render_dto_mapper.Asset",
+        return_value=MockAsset(id=asset_id),
     )
 
     # Act
@@ -141,7 +142,8 @@ def test_to_render_with_all_versions_mapped(mapper, base_dto, mocker):
     # Arrange
     asset_id = 77
     mocker.patch(
-        "app.api.v1.mappers.render_mapper.Asset", return_value=MockAsset(id=asset_id)
+        "app.api.v1.mappers.render_dto_mapper.Asset",
+        return_value=MockAsset(id=asset_id),
     )
 
     base_dto.assets_version_selector.model_version = 11

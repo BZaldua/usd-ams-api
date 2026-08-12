@@ -6,7 +6,7 @@ from app.api.v1.schemas import (
 from app.domain import Asset, Publish, Render, RenderPriority, Task
 
 
-class RenderMapper:
+class RenderDtoMapper:
 
     def to_render_create_response_dto(self, domain: Render) -> RenderCreateResponseDTO:
         return RenderCreateResponseDTO(task_id=domain.id)

@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import UploadFile
 
-from app.api.v1.mappers.asset_mapper import AssetMapper
+from app.api.v1.mappers.asset_dto_mapper import AssetDtoMapper
 from app.api.v1.schemas import (
     AssetCreateDTO,
     AssetCreateResponseDTO,
@@ -18,8 +18,8 @@ from app.domain import Asset, FileInput, Publish, Task
 
 
 @pytest.fixture
-def mapper(task_mapper_mock):
-    return AssetMapper(task_mapper=task_mapper_mock)
+def mapper(task_dto_mapper_mock):
+    return AssetDtoMapper(task_mapper=task_dto_mapper_mock)
 
 
 @pytest.fixture
@@ -105,7 +105,7 @@ def test_to_publish(mapper, mock_upload_file):
     assert result.author == "John Doe"
 
 
-def test_to_asset_publish_response_dto(mapper, task_mapper_mock):
+def test_to_asset_publish_response_dto(mapper, task_dto_mapper_mock):
     # Arrange
     domain_asset = Asset(id=1, name="Asset", type="other")
     domain_task = Task(id=2)
@@ -117,7 +117,7 @@ def test_to_asset_publish_response_dto(mapper, task_mapper_mock):
         version=1,
     )
     mock_task_type_dto = MagicMock(spec=TaskTypeResponseDTO)
-    task_mapper_mock.to_task_types_response_dto.return_value = mock_task_type_dto
+    task_dto_mapper_mock.to_task_types_response_dto.return_value = mock_task_type_dto
 
     # Act
     result = mapper.to_asset_publish_response_dto(domain_publish)
@@ -127,7 +127,7 @@ def test_to_asset_publish_response_dto(mapper, task_mapper_mock):
     assert result.author == "Jane Doe"
     assert result.version == 1
     assert result.task == mock_task_type_dto
-    task_mapper_mock.to_task_types_response_dto.assert_called_once_with(domain_task)
+    task_dto_mapper_mock.to_task_types_response_dto.assert_called_once_with(domain_task)
 
 
 def test_to_asset_version_dto(mapper):
@@ -149,7 +149,7 @@ def test_to_asset_version_dto(mapper):
     assert result.author == "Alice"
 
 
-def test_to_asset_versions_response_dto(mapper, task_mapper_mock):
+def test_to_asset_versions_response_dto(mapper, task_dto_mapper_mock):
     # Arrange
     domain_asset = Asset(id=5, name="Asset", type="type")
     domain_task = Task(id=8, name="task")
@@ -164,7 +164,7 @@ def test_to_asset_versions_response_dto(mapper, task_mapper_mock):
         for i in [1, 2]
     ]
     mock_task_dto = MagicMock(spec=TaskTypeResponseDTO)
-    task_mapper_mock.to_task_type_response_dto.return_value = mock_task_dto
+    task_dto_mapper_mock.to_task_type_response_dto.return_value = mock_task_dto
 
     # Act
     result = mapper.to_asset_versions_response_dto(publish_lst)
@@ -174,6 +174,6 @@ def test_to_asset_versions_response_dto(mapper, task_mapper_mock):
     assert len(result.versions) == 2
     assert [v.version for v in result.versions] == [1, 2]
     assert result.task == mock_task_dto
-    task_mapper_mock.to_task_type_response_dto.assert_called_once_with(
+    task_dto_mapper_mock.to_task_type_response_dto.assert_called_once_with(
         domain=domain_task
     )

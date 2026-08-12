@@ -10,14 +10,14 @@ class MockTaskResponse:
 
 
 @pytest.mark.asyncio
-async def test_get_types_success(client, task_service_mock, task_mapper_mock):
+async def test_get_types_success(client, task_service_mock, task_dto_mapper_mock):
     # Arrange
     task_service_mock.get_types.return_value = [
         MockTask(id=1, name="Task 1"),
         MockTask(id=2, name="Task 2"),
     ]
 
-    task_mapper_mock.to_task_types_response_dto.return_value = {
+    task_dto_mapper_mock.to_task_types_response_dto.return_value = {
         "tasks": [
             MockTaskResponse(id=1, task="Task 1"),
             MockTaskResponse(id=2, task="Task 2"),

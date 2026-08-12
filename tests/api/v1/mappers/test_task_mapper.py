@@ -2,13 +2,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.api.v1.mappers import TaskMapper
+from app.api.v1.mappers import TaskDtoMapper
 from app.api.v1.schemas import TaskTypeResponseDTO, TaskTypesResponseDTO
 
 
 @pytest.fixture
 def mapper():
-    return TaskMapper()
+    return TaskDtoMapper()
 
 
 @pytest.fixture
