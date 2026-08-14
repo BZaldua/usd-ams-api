@@ -17,7 +17,7 @@ from .task_dto_mapper import TaskDtoMapper
 class AssetDtoMapper:
 
     def __init__(self, task_mapper: TaskDtoMapper):
-        self.task_mapper = task_mapper
+        self._task_mapper = task_mapper
 
     def to_asset(self, dto: AssetCreateDTO) -> Asset:
         return Asset(name=dto.name, type=dto.type)
@@ -57,7 +57,7 @@ class AssetDtoMapper:
 
     def to_asset_publish_response_dto(self, domain: Publish) -> AssetPublishResponseDTO:
         asset = self.to_asset_create_response_dto(domain.asset)
-        task = self.task_mapper.to_task_types_response_dto(domain.task)
+        task = self._task_mapper.to_task_types_response_dto(domain.task)
         return AssetPublishResponseDTO(
             asset=asset, task=task, version=domain.version, author=domain.author
         )
@@ -73,6 +73,6 @@ class AssetDtoMapper:
 
         publish = publish_lst[0]
         asset = self.to_asset_create_response_dto(domain=publish.asset)
-        task = self.task_mapper.to_task_type_response_dto(domain=publish.task)
+        task = self._task_mapper.to_task_type_response_dto(domain=publish.task)
 
         return AssetVersionsResponseDTO(asset=asset, task=task, versions=versions)
