@@ -4,11 +4,11 @@ from app.infrastructure.models import TaskModel
 
 class TaskModelMapper:
 
-    def to_model(self, domain: Task) -> TaskModel:
-        return TaskModel(id=domain.id, name=domain.name)
-
     def to_domain(self, model: TaskModel) -> Task:
         return Task(
             id=model.id,
             name=model.name,
         )
+    
+    def lst_to_domain(self, model_lst: list[TaskModel]) -> list[Task]:
+        return [self.to_domain(t) for t in model_lst]
