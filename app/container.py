@@ -67,9 +67,9 @@ class AppProvider(Provider):
         )
 
     @provide(scope=Scope.APP)
-    def get_task_mapper(self) -> TaskDtoMapper:
+    def get_task_dto_mapper(self) -> TaskDtoMapper:
         return TaskDtoMapper()
 
     @provide(scope=Scope.APP)
-    def get_asset_mapper(self, task_mapper: TaskDtoMapper) -> AssetDtoMapper:
+    def get_asset_dto_mapper(self, task_mapper: TaskDtoMapper) -> AssetDtoMapper:
         return AssetDtoMapper(task_mapper=task_mapper)
