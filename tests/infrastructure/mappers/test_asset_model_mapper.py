@@ -12,15 +12,15 @@ def mapper():
 
 def test_to_model_maps_content(mapper):
     # Arrange
-    dto = Asset(id=1, name="Car", type="prop")
+    domain = Asset(id=1, name="Car", type="prop")
 
     # Act
-    result = mapper.to_model(dto=dto)
+    result = mapper.to_model(domain=domain)
 
     assert isinstance(result, AssetModel)
-    assert result.id == dto.id
-    assert result.name == dto.name
-    assert result.type == dto.type
+    assert result.id == domain.id
+    assert result.name == domain.name
+    assert result.type == domain.type
 
 
 def test_to_domain_maps_content(mapper):

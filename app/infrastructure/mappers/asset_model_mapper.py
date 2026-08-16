@@ -4,8 +4,8 @@ from app.infrastructure.models import AssetModel
 
 class AssetModelMapper:
 
-    def to_model(self, dto: Asset) -> AssetModel:
-        return AssetModel(id=dto.id, name=dto.name, type=dto.type)
+    def to_model(self, domain: Asset) -> AssetModel:
+        return AssetModel(id=domain.id, name=domain.name, type=domain.type)
 
     def to_domain(self, model: AssetModel) -> Asset:
         return Asset(id=model.id, name=model.name, type=model.type)
