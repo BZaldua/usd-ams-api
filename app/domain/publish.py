@@ -6,7 +6,7 @@ from .file_input import FileInput
 from .task import Task
 
 
-@dataclass(frozen=True)
+@dataclass
 class Publish:
     task: Task
     asset: Asset

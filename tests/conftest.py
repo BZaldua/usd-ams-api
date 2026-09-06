@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from dishka import Provider, Scope, make_async_container, provide
@@ -8,36 +8,47 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.v1.endpoints import asset_router, task_router
 from app.api.v1.mappers import AssetDtoMapper, TaskDtoMapper
+from app.infrastructure.mappers import (
+    AssetModelMapper,
+    PublishModelMapper,
+    TaskModelMapper,
+)
 from app.services import AssetService, PublishService, TaskService
 
 
 class APIV1TestProvider(Provider):
     def __init__(
         self,
-        task_mock: AsyncMock,
-        asset_mock: AsyncMock,
-        publish_mock: AsyncMock,
-        task_dto_mapper_mock: AsyncMock,
-        asset_dto_mapper_mock: AsyncMock,
+        task_service_mock: AsyncMock,
+        asset_service_mock: AsyncMock,
+        publish_service_mock: AsyncMock,
+        task_dto_mapper_mock: MagicMock,
+        asset_dto_mapper_mock: MagicMock,
+        task_model_mapper_mock: MagicMock,
+        asset_model_mapper_mock: MagicMock,
+        publish_model_mapper_mock: MagicMock,
     ):
         super().__init__()
-        self._task_mock = task_mock
-        self._asset_mock = asset_mock
-        self._publish_mock = publish_mock
+        self._task_service_mock = task_service_mock
+        self._asset_service_mock = asset_service_mock
+        self._publish_service_mock = publish_service_mock
         self._task_dto_mapper_mock = task_dto_mapper_mock
         self._asset_dto_mapper_mock = asset_dto_mapper_mock
+        self._task_model_mapper_mock = task_model_mapper_mock
+        self._asset_model_mapper_mock = asset_model_mapper_mock
+        self._publish_model_mapper_mock = publish_model_mapper_mock
 
     @provide(scope=Scope.REQUEST)
     def get_task_service(self) -> TaskService:
-        return self._task_mock
+        return self._task_service_mock
 
     @provide(scope=Scope.REQUEST)
     def get_asset_service(self) -> AssetService:
-        return self._asset_mock
+        return self._asset_service_mock
 
     @provide(scope=Scope.REQUEST)
     def get_publish_service(self) -> PublishService:
-        return self._publish_mock
+        return self._publish_service_mock
 
     @provide(scope=Scope.APP)
     def get_task_dto_mapper_mock(self) -> TaskDtoMapper:
@@ -46,6 +57,18 @@ class APIV1TestProvider(Provider):
     @provide(scope=Scope.APP)
     def get_asset_dto_mapper_mock(self) -> AssetDtoMapper:
         return self._asset_dto_mapper_mock
+
+    @provide(scope=Scope.APP)
+    def get_task_model_mapper_mock(self) -> TaskModelMapper:
+        return self._task_model_mapper_mock
+
+    @provide(scope=Scope.APP)
+    def get_asset_model_mapper_mock(self) -> AssetModelMapper:
+        return self._asset_model_mapper_mock
+
+    @provide(scope=Scope.APP)
+    def get_publish_model_mapper_mock(self) -> PublishModelMapper:
+        return self._publish_model_mapper_mock
 
 
 @pytest.fixture
@@ -65,12 +88,27 @@ def publish_service_mock():
 
 @pytest.fixture
 def task_dto_mapper_mock():
-    return AsyncMock(spec=TaskDtoMapper)
+    return MagicMock(spec=TaskDtoMapper)
 
 
 @pytest.fixture
 def asset_dto_mapper_mock():
-    return AsyncMock(spec=AssetDtoMapper)
+    return MagicMock(spec=AssetDtoMapper)
+
+
+@pytest.fixture
+def task_model_mapper_mock():
+    return MagicMock(spec=TaskModelMapper)
+
+
+@pytest.fixture
+def asset_model_mapper_mock():
+    return MagicMock(spec=AssetModelMapper)
+
+
+@pytest.fixture
+def publish_model_mapper_mock():
+    return MagicMock(spec=PublishModelMapper)
 
 
 @pytest.fixture
@@ -80,6 +118,9 @@ async def client(
     publish_service_mock,
     task_dto_mapper_mock,
     asset_dto_mapper_mock,
+    task_model_mapper_mock,
+    asset_model_mapper_mock,
+    publish_model_mapper_mock,
 ):
     app = FastAPI()
 
@@ -92,6 +133,9 @@ async def client(
         publish_service_mock,
         task_dto_mapper_mock,
         asset_dto_mapper_mock,
+        task_model_mapper_mock,
+        asset_model_mapper_mock,
+        publish_model_mapper_mock,
     )
     container = make_async_container(provider)
     setup_dishka(container, app)

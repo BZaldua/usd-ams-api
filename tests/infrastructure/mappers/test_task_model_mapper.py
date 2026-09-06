@@ -1,38 +1,52 @@
 import pytest
+from utils import MockTask, MockTaskModel
 
-from app.domain import Task
 from app.infrastructure.mappers import TaskModelMapper
-from app.infrastructure.models import TaskModel
 
 
 @pytest.fixture
 def mapper():
     return TaskModelMapper()
 
-def test_to_domain_with_valid_data(mapper):
+
+def test_to_domain(mapper):
     # Arrange
-    model = TaskModel(id=42, name="Rigging")
+    model_task = MockTaskModel(id=101, name="Modeling")
 
     # Act
-    result = mapper.to_domain(model)
+    result = mapper.to_domain(model_task)
 
     # Assert
-    assert isinstance(result, Task)
-    assert result.id == model.id
-    assert result.name == model.name
+    assert result.id == 101
+    assert result.name == "Modeling"
 
-def test_to_domain_when_list_provided(mapper):
+
+def test_lst_to_domain(mapper):
     # Arrange
-    model_1 = TaskModel(id=1, name="Task 1")
-    model_2 = TaskModel(id=2, name="Task 2")
-    model_3 = TaskModel(id=3, name="Task 3")
-    model_4 = TaskModel(id=4, name="Task 4")
-    models = [model_1, model_2, model_3, model_4]
+    model_list = [
+        MockTaskModel(id=201, name="Rigging"),
+        MockTaskModel(id=202, name="Texturing"),
+    ]
 
     # Act
-    result = mapper.lst_to_domain(models)
+    result = mapper.lst_to_domain(model_list)
 
     # Assert
-    assert len(result) == 4
-    for r in result:
-        assert isinstance(r, Task)
+    assert len(result) == 2
+
+    assert result[0].id == 201
+    assert result[0].name == "Rigging"
+
+    assert result[1].id == 202
+    assert result[1].name == "Texturing"
+
+
+def test_lst_to_domain_empty_list(mapper):
+    # Arrange
+    empty_list = []
+
+    # Act
+    result = mapper.lst_to_domain(empty_list)
+
+    # Assert
+    assert result == []
