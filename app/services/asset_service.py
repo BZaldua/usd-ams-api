@@ -1,25 +1,26 @@
 from app.domain import Asset
 from app.domain.exceptions import AssetNotFoundException
-from app.infrastructure.database import AssetModel
+from app.infrastructure.mappers import AssetModelMapper
+from app.infrastructure.models import AssetModel
 from app.infrastructure.repositories import AssetRepository
 
 
 class AssetService:
-    def __init__(self, asset_repo: AssetRepository):
-        self.repository = asset_repo
+    def __init__(self, repository: AssetRepository, mapper: AssetModelMapper):
+        self._repository = repository
+        self._mapper = mapper
 
     async def get_all(self) -> list[Asset]:
-        asset_models: list[AssetModel] = await self.repository.get_all()
-        assets = [Asset(id=a.id, name=a.name, type=a.type) for a in asset_models]
-        return assets
+        asset_models: list[AssetModel] = await self._repository.get_all()
+        return self._mapper.lst_to_domai(asset_models)
 
     async def create(self, asset: Asset) -> Asset:
-        new_asset = AssetModel(name=asset.name, type=asset.type)
-        saved_asset: AssetModel = await self.repository.add(new_asset)
-        return Asset(id=saved_asset.id, name=saved_asset.name, type=saved_asset.type)
+        new_asset = self._mapper.to_model(asset)
+        saved_asset: AssetModel = await self._repository.add(new_asset)
+        return self._mapper.to_domain(saved_asset)
 
     async def get_by_id(self, id: int) -> Asset:
-        asset_model: AssetModel = await self.repository.get_by_id(id)
+        asset_model: AssetModel = await self._repository.get_by_id(id)
         if not asset_model:
             raise AssetNotFoundException(id)
-        return Asset(id=asset_model.id, name=asset_model.name, type=asset_model.type)
+        return self._mapper.to_domain(asset_model)

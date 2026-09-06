@@ -11,7 +11,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 
-from app.infrastructure.database.base import Base
+from app.infrastructure.models.base import Base
 
 
 class PublishModel(Base):

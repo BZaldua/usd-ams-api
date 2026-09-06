@@ -1,6 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.infrastructure.database import AssetModel
+from app.infrastructure.models import AssetModel
 from app.infrastructure.repositories.base import BaseRepository
 
 
