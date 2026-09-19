@@ -3,6 +3,7 @@ from pathlib import Path
 
 
 class Settings:
+    # Database
     DB_URL: str = os.getenv("DATABASE_URL")
 
     # Object Storage Config
