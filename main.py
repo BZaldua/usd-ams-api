@@ -2,6 +2,7 @@ import asyncio
 import os
 
 from dotenv import load_dotenv
+
 load_dotenv()
 
 from src.manager import UsdAMS
@@ -34,8 +35,9 @@ async def main():
     try:
         print("[AMS] Publish Version 1...")
         v1 = await ams.publish_version(
-            asset_name,
-            mock_local_path,
+            asset_name=asset_name,
+            department_name="model",
+            local_usd_path=mock_local_path,
             author="John Doe (Senior Layout)",
             comment="Initial high resolution model.",
         )
@@ -43,8 +45,9 @@ async def main():
 
         print("[AMS] Publish Version 2 (Iteration mock)...")
         v2 = await ams.publish_version(
-            asset_name,
-            mock_local_path,
+            asset_name=asset_name,
+            department_name="lookdev",
+            local_usd_path=mock_local_path,
             author="Jane Smith (Surfacing TD)",
             comment="Fix shading layers and assign materials.",
         )
@@ -54,8 +57,17 @@ async def main():
         local_workspace = "./.ams-cache"
         print(f"[AMS] Resolve latest production version in: {local_workspace}")
 
-        resolved_path = await ams.get_latest_version_path(asset_name, local_workspace)
-        print(f" -> Downloading DCC file ready to be used: {resolved_path}")
+        resolved_model_path = await ams.get_latest_version_path(
+            asset_name=asset_name, department_name="model", download_dir=local_workspace
+        )
+        print(f" -> Downloading Model DCC file: {resolved_model_path }")
+
+        resolved_lookdev_path = await ams.get_latest_version_path(
+            asset_name=asset_name,
+            department_name="lookdev",
+            download_dir=local_workspace,
+        )
+        print(f" -> Downloading Model DCC file: {resolved_lookdev_path }")
 
     finally:
         # Cleanup
