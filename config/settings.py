@@ -1,10 +1,14 @@
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 
 class Settings:
     # Database
-    DB_URL: str = os.getenv("DATABASE_URL")
+    DB_URL: str = os.getenv("DB_URL")
 
     # Object Storage Config
     STORAGE_ENDPOINT: str = os.getenv("OBJECT_STORAGE_ENDPOINT", "localhost:9000")
