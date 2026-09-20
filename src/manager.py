@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from sqlalchemy.orm import Session
+from sqlalchemy.future import select
+from sqlalchemy.orm import Session, selectinload
 
 from src.database.connection import db_manager
 from src.database.models import Asset, Version
@@ -14,23 +15,25 @@ class UsdAMS:
     def __init__(self):
         self.storage = ObjectStorageClient()
 
-    def save_asset(self, name: str, asset_type: str) -> Asset:
+    async def save_asset(self, name: str, asset_type: str) -> Asset:
         """Save new unique Asset."""
         session: Session = db_manager.get_session()
         try:
-            existing = session.query(Asset).filter_by(name=name).first()
+            stmt = select(Asset).filter_by(name=name)
+            result = await session.execute(stmt)
+            existing = result.scalars().first()
             if existing:
                 return existing
 
             new_asset = Asset(name=name, asset_type=asset_type)
             session.add(new_asset)
-            session.commit()
-            session.refresh(new_asset)
+            await session.commit()
+            await session.refresh(new_asset)
             return new_asset
         finally:
-            session.close()
+            await session.close()
 
-    def publish_version(
+    async def publish_version(
         self, asset_name: str, local_usd_path: str, author: str, comment: str = ""
     ) -> Version:
         """
@@ -43,20 +46,23 @@ class UsdAMS:
         """
         session: Session = db_manager.get_session()
         try:
-            asset = session.query(Asset).filter_by(name=asset_name).first()
+            stmt = select(Asset).filter_by(name=asset_name)
+            result = await session.execute(stmt)
+            asset = result.scalars().first()
             if not asset:
-                raise ValueError(f"Asset '{asset_name}' no registrado en el AMS.")
+                raise ValueError(f"Asset '{asset_name}' does not exist in AMS.")
 
             # 1. Validate USD file
             usd_meta = UsdCore.validate_and_extract_metadata(local_usd_path)
 
             # 2. Get next version
-            last_version = (
-                session.query(Version)
-                .filter_by(asset_id=asset.id)
+            stmt_version = (
+                select(Version)
+                .where(Version.asset_id == asset.id)
                 .order_by(Version.version_number.desc())
-                .first()
             )
+            result_version = await session.execute(stmt_version)
+            last_version = result_version.scalars().first()
             next_version_num = (last_version.version_number + 1) if last_version else 1
             version_str = f"v{next_version_num:03d}"
 
@@ -79,20 +85,27 @@ class UsdAMS:
                 comment=comment,
             )
             session.add(version_entry)
-            session.commit()
-            session.refresh(version_entry)
+            await session.commit()
+            await session.refresh(version_entry)
             return version_entry
         except Exception as e:
-            session.rollback()
+            await session.rollback()
             raise e
         finally:
-            session.close()
+            await session.close()
 
-    def get_latest_version_path(self, asset_name: str, download_dir: str) -> str:
+    async def get_latest_version_path(self, asset_name: str, download_dir: str) -> str:
         """Resolve and get latest version path."""
-        session: Session = db_manager.get_session()
+        session = db_manager.get_session()
         try:
-            asset = session.query(Asset).filter_by(name=asset_name).first()
+            stmt = (
+                select(Asset)
+                .filter_by(name=asset_name)
+                .options(selectinload(Asset.versions))
+            )
+            result = await session.execute(stmt)
+            asset = result.scalars().first()
+
             if not asset or not asset.versions:
                 raise ValueError(f"No existing/available versions for '{asset_name}'.")
 
@@ -102,4 +115,4 @@ class UsdAMS:
             self.storage.download_file(latest.storage_key, str(dest_path))
             return str(dest_path)
         finally:
-            session.close()
+            await session.close()
