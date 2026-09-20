@@ -7,7 +7,7 @@ from config.settings import settings
 class ObjectStorageClient:
     def __init__(self):
         self.storage = boto3.client(
-            "storage",
+            "s3",
             endpoint_url=settings.STORAGE_ENDPOINT,
             aws_access_key_id=settings.STORAGE_ACCESS_KEY,
             aws_secret_access_key=settings.STORAGE_SECRET_KEY,
