@@ -1,7 +1,7 @@
 name: local-stack
 
 services:
-  postgres:
+  db:
     image: postgres:alpine
     ports:
       - "5432:5432"
@@ -9,7 +9,7 @@ services:
       POSTGRES_PASSWORD: password
       POSTGRES_DB: ams
 
-  fs:
+  objectStorage:
     image: chrislusf/seaweedfs:latest
     ports:
       - "9000:8333"
