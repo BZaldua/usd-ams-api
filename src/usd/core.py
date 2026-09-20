@@ -1,6 +1,6 @@
 import os
 
-from pxr import Sdf
+from pxr import Sdf, Usd, UsdGeom
 
 
 class UsdCore:
@@ -13,13 +13,17 @@ class UsdCore:
 
         layer = Sdf.Layer.FindOrOpen(file_path)
         if not layer:
-            raise ValueError(f"File {file_path} is not an USD file or it is broken.")
+            raise ValueError(f"File {file_path} is not a USD file or it is broken.")
 
-        metadata = {
-            "usd_format": layer.GetFileExtension(),
-            "up_axis": layer.GetColorConfiguration().get("upAxis", "Y"),
+        usd_format = layer.fileExtension
+
+        stage = Usd.Stage.Open(layer)
+        up_axis = UsdGeom.GetStageUpAxis(stage)
+
+        return {
+            "usd_format": usd_format,
+            "up_axis": up_axis,
         }
-        return metadata
 
     @staticmethod
     def add_metadata(file_path: str, version_string: str, author: str):
