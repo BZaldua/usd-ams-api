@@ -37,7 +37,7 @@ class Version(Base):
     )  # v001, v002...
 
     # S3 Object Storage Key Path (e.g.: assets/chars/hero/v002/hero.usdc)
-    storage_key: str = mapped_column(String(512), nullable=False, unique=True)
+    storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
 
     # USD Technical Metadata
     usd_format: Mapped[str] = mapped_column(String(8), nullable=False)  # usda, usdc
