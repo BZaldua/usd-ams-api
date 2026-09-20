@@ -71,7 +71,7 @@ class UsdAMS:
 
             # 4. Save USD to Object Storage
             ext = usd_meta["usd_format"]
-            storage_key = f"assets/{asset.asset_type}/{asset.name}/{version_str}/{asset.name}.{ext}"
+            storage_key = f"assets/{asset.name}/{asset.asset_type}/{version_str}/{asset.asset_type}_{asset.name}_{version_str}.{ext}"
             self.storage.upload_file(local_usd_path, storage_key)
 
             # 5. Save data in Database
@@ -107,7 +107,7 @@ class UsdAMS:
             asset = result.scalars().first()
 
             if not asset or not asset.versions:
-                raise ValueError(f"No existing/available versions for '{asset_name}'.")
+                raise ValueError(f"No version found for '{asset_name}'.")
 
             latest: Version = max(asset.versions, key=lambda v: v.version_number)
             dest_path = Path(download_dir) / f"{asset.name}_latest.{latest.usd_format}"
