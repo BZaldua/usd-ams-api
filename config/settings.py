@@ -1,11 +1,6 @@
 import os
 from pathlib import Path
 
-from dotenv import load_dotenv
-
-load_dotenv()
-
-
 class Settings:
     # Database
     DB_URL: str = os.getenv("DB_URL")

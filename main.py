@@ -1,7 +1,6 @@
 import asyncio
 import os
 
-from src.database.connection import db_manager
 from src.manager import UsdAMS
 
 
@@ -17,8 +16,6 @@ def generate_mock_usd_file(file_path: str):
 
 async def main():
     print("--- Starting USD-AMS (USD Asset Management System) ---")
-    await db_manager.init_db()
-
     ams = UsdAMS()
 
     # 1. Save Asset
