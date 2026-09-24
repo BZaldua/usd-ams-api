@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import List
 
 from sqlalchemy.future import select
 from sqlalchemy.orm import Session, selectinload
@@ -30,6 +31,35 @@ class UsdAMS:
             await session.commit()
             await session.refresh(new_asset)
             return new_asset
+        finally:
+            await session.close()
+
+    async def get_asset(self, name: str) -> Asset:
+        """Get Asset by name."""
+        session: Session = db_manager.get_session()
+        try:
+            stmt = select(Asset).filter_by(name=name)
+            result = await session.execute(stmt)
+            asset = result.scalars().first()
+            if not asset:
+                raise ValueError(f"Asset '{name}' does not exist in AMS.")
+            return asset
+        finally:
+            await session.close()
+
+    async def get_all_assets(self) -> List[Asset]:
+        """Get all available Assets list."""
+        session: Session = db_manager.get_session()
+        try:
+            stmt = (
+                select(Asset)
+                .options(
+                    selectinload(Asset.departments).selectinload(Department.versions)
+                )
+            )
+            result = await session.execute(stmt)
+            assets = result.scalars().all()
+            return assets
         finally:
             await session.close()
 
