@@ -6,6 +6,11 @@ from sqlalchemy.orm import Session, selectinload
 
 from src.database.connection import db_manager
 from src.database.models import Asset, Department, Version
+from src.exceptions import (
+    AssetNotFoundError,
+    DepartmentNotFoundError,
+    VersionsNotFoundError,
+)
 from src.storage.storage_client import ObjectStorageClient
 from src.usd.core import UsdCore
 
@@ -42,7 +47,7 @@ class UsdAMS:
             result = await session.execute(stmt)
             asset = result.scalars().first()
             if not asset:
-                raise ValueError(f"Asset '{name}' does not exist in AMS.")
+                raise AssetNotFoundError(name)
             return asset
         finally:
             await session.close()
@@ -51,11 +56,8 @@ class UsdAMS:
         """Get all available Assets list."""
         session: Session = db_manager.get_session()
         try:
-            stmt = (
-                select(Asset)
-                .options(
-                    selectinload(Asset.departments).selectinload(Department.versions)
-                )
+            stmt = select(Asset).options(
+                selectinload(Asset.departments).selectinload(Department.versions)
             )
             result = await session.execute(stmt)
             assets = result.scalars().all()
@@ -86,7 +88,7 @@ class UsdAMS:
             result = await session.execute(stmt)
             asset = result.scalars().first()
             if not asset:
-                raise ValueError(f"Asset '{asset_name}' does not exist in AMS.")
+                raise AssetNotFoundError(asset_name)
 
             # 1. Get or create Department
             stmt_dept = select(Department).filter_by(
@@ -158,15 +160,16 @@ class UsdAMS:
             result = await session.execute(stmt)
             asset = result.scalars().first()
             if not asset:
-                raise ValueError(f"No versions found for '{asset_name}'.")
+                raise AssetNotFoundError(asset_name)
 
             target_dept = next(
                 (d for d in asset.departments if d.name == department_name), None
             )
-            if not target_dept or not target_dept.versions:
-                raise ValueError(
-                    f"No versions found for department '{department_name}' in asset '{asset_name}'."
-                )
+            if not target_dept:
+                raise DepartmentNotFoundError(asset_name, department_name)
+
+            if not target_dept.versions:
+                raise VersionsNotFoundError(asset_name, department_name)
 
             latest: Version = max(target_dept.versions, key=lambda v: v.version_number)
             version_str = f"v{latest.version_number:03d}"
