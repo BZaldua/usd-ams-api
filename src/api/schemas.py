@@ -10,7 +10,6 @@ class AssetCreate(BaseModel):
 
 
 class VersionResponse(BaseModel):
-    id: int
     version_number: int
     storage_key: str
     usd_format: str
@@ -24,7 +23,6 @@ class VersionResponse(BaseModel):
 
 
 class AssetResponse(BaseModel):
-    id: int
     name: str
     asset_type: str
     created_at: datetime
@@ -34,7 +32,6 @@ class AssetResponse(BaseModel):
 
 
 class VersionResponse(BaseModel):
-    id: int
     version_number: int
     storage_key: str
     usd_format: str
@@ -47,7 +44,6 @@ class VersionResponse(BaseModel):
 
 
 class DepartmentResponse(BaseModel):
-    id: int
     name: str
     versions: List[VersionResponse]
 
@@ -56,7 +52,6 @@ class DepartmentResponse(BaseModel):
 
 
 class AssetDetailResponse(BaseModel):
-    id: int
     name: str
     asset_type: str
     created_at: datetime
