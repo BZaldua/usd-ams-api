@@ -152,7 +152,8 @@ class UsdAMS:
         try:
             stmt = (
                 select(Asset)
-                .filter_by(name=asset_name)
+                .join(Asset.departments)
+                .filter(Asset.name == asset_name, Department.name == department_name)
                 .options(
                     selectinload(Asset.departments).selectinload(Department.versions)
                 )
@@ -160,14 +161,9 @@ class UsdAMS:
             result = await session.execute(stmt)
             asset = result.scalars().first()
             if not asset:
-                raise AssetNotFoundError(asset_name)
-
-            target_dept = next(
-                (d for d in asset.departments if d.name == department_name), None
-            )
-            if not target_dept:
                 raise DepartmentNotFoundError(asset_name, department_name)
 
+            target_dept = asset.departments[0]
             if not target_dept.versions:
                 raise VersionsNotFoundError(asset_name, department_name)
 
