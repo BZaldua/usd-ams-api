@@ -14,7 +14,7 @@ from src.api.schemas import (
 from src.exceptions import UnsupportedFileExtensionError
 from src.manager import UsdAMS
 
-router = APIRouter(prefix="/api/v1", tags=["AMS Production Pipeline"])
+router = APIRouter(prefix="/api/v1", tags=["AMS - API"])
 
 manager = UsdAMS()
 
