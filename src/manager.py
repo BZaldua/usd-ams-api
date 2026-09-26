@@ -5,7 +5,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import Session, selectinload
 
 from src.database.connection import db_manager
-from src.database.models import Asset, Department, Version
+from src.database.models import Asset, Department, Review, Version
 from src.exceptions import (
     AssetNotFoundError,
     DepartmentNotFoundError,
@@ -57,7 +57,9 @@ class UsdAMS:
         session: Session = db_manager.get_session()
         try:
             stmt = select(Asset).options(
-                selectinload(Asset.departments).selectinload(Department.versions)
+                selectinload(Asset.departments)
+                .selectinload(Department.versions)
+                .selectinload(Version.review)
             )
             result = await session.execute(stmt)
             assets = result.scalars().all()
@@ -125,6 +127,10 @@ class UsdAMS:
             self.storage.upload_file(local_usd_path, storage_key)
 
             # 5. Save data in Database
+            review = Review()
+            session.add(review)
+            await session.flush()
+
             version_entry = Version(
                 department_id=department.id,
                 version_number=next_version_num,
@@ -133,6 +139,7 @@ class UsdAMS:
                 up_axis=usd_meta["up_axis"],
                 author=author,
                 comment=comment,
+                review_id=review.id,
             )
             session.add(version_entry)
             await session.commit()

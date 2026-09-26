@@ -9,19 +9,6 @@ class AssetCreate(BaseModel):
     asset_type: str = Field(..., min_length=2, max_length=32, example="character")
 
 
-class VersionResponse(BaseModel):
-    version_number: int
-    storage_key: str
-    usd_format: str
-    up_axis: str
-    author: str
-    comment: Optional[str] = None
-    created_at: datetime
-
-    class Config:
-        from_attributes = True
-
-
 class AssetResponse(BaseModel):
     name: str
     asset_type: str
@@ -31,12 +18,19 @@ class AssetResponse(BaseModel):
         from_attributes = True
 
 
+class ReviewResponse(BaseModel):
+    status: str
+    reviewer: Optional[str] = None
+    comment: Optional[str] = None
+
+
 class VersionResponse(BaseModel):
     version_number: int
     storage_key: str
     usd_format: str
     author: str
     comment: Optional[str] = None
+    review: ReviewResponse
     created_at: datetime
 
     class Config:

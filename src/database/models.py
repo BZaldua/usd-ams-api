@@ -46,6 +46,22 @@ class Department(Base):
     __table_args__ = (UniqueConstraint("asset_id", "name", name="uq_asset_department"),)
 
 
+class Review(Base):
+    """Status and feedback of a specific version."""
+
+    __tablename__ = "reviews"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    status: Mapped[str] = mapped_column(String(10), default="Pending", nullable=False)
+
+    reviewer: Mapped[str] = mapped_column(String(64), nullable=True)
+    comment: Mapped[str] = mapped_column(String(256), nullable=True)
+
+    versions: Mapped["Version"] = relationship(
+        "Version", back_populates="review", cascade="all, delete-orphan"
+    )
+
+
 class Version(Base):
     """USD inmutable version."""
 
@@ -71,8 +87,15 @@ class Version(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
 
+    # Review
+    review_id: Mapped[int] = mapped_column(ForeignKey("reviews.id"), nullable=False)
+
     department: Mapped["Department"] = relationship(
         "Department", back_populates="versions"
+    )
+
+    review: Mapped["Review"] = relationship(
+        "Review", back_populates="versions", uselist=False
     )
 
     __table_args__ = (
