@@ -14,7 +14,7 @@ async def asset_not_found_handler(req: Request, exc: AssetNotFoundError):
 
 
 async def department_not_found_handler(req: Request, exc: DepartmentNotFoundError):
-    return JSONResponse(status_code=404, content={"message", exc.message})
+    return JSONResponse(status_code=404, content={"message": exc.message})
 
 
 async def versions_not_found_handler(req: Request, exc: VersionsNotFoundError):
