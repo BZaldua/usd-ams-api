@@ -52,14 +52,15 @@ class Review(Base):
     __tablename__ = "reviews"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    status: Mapped[str] = mapped_column(String(10), default="Pending", nullable=False)
-
+    status: Mapped[str] = mapped_column(String(15), default="Pending", nullable=False)
     reviewer: Mapped[str] = mapped_column(String(64), nullable=True)
     comment: Mapped[str] = mapped_column(String(256), nullable=True)
 
-    versions: Mapped["Version"] = relationship(
-        "Version", back_populates="review", cascade="all, delete-orphan"
+    version_id: Mapped[int] = mapped_column(
+        ForeignKey("versions.id", ondelete="CASCADE"), nullable=False, unique=True
     )
+
+    versions: Mapped["Version"] = relationship("Version", back_populates="review")
 
 
 class Version(Base):
@@ -87,15 +88,12 @@ class Version(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
 
-    # Review
-    review_id: Mapped[int] = mapped_column(ForeignKey("reviews.id"), nullable=False)
-
     department: Mapped["Department"] = relationship(
         "Department", back_populates="versions"
     )
 
     review: Mapped["Review"] = relationship(
-        "Review", back_populates="versions", uselist=False
+        "Review", back_populates="versions", uselist=False, cascade="all, delete-orphan"
     )
 
     __table_args__ = (
