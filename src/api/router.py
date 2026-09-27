@@ -1,5 +1,6 @@
 import os
 import shutil
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 from fastapi.responses import FileResponse
@@ -104,3 +105,18 @@ async def resolve_and_download_latest(
         filename=os.path.basename(resolved_local_file),
         media_type="application/octet-stream",
     )
+
+
+@router.put("/assets/{asset_name}/{department_name}/review")
+async def update_latest_review(
+    asset_name: str,
+    department_name: str,
+    reviewer: str = Form(""),
+    review_comment: str = Form(""),
+    review_status: Literal["In progress", "Rejected", "Approved"] = Form(...),
+    manager: UsdAMS = Depends(get_usd_ams),
+):
+    updated_version = await manager.add_review_to_latest(
+        asset_name, department_name, review_status, reviewer, review_comment
+    )
+    return updated_version

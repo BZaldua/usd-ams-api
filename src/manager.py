@@ -91,10 +91,6 @@ class UsdAMS:
             self.storage.upload_file(local_usd_path, storage_key)
 
             # Persist DB Transaction
-            review = Review()
-            self.session.add(review)
-            await self.session.flush()
-
             version_entry = Version(
                 department_id=department.id,
                 version_number=next_version_num,
@@ -103,7 +99,7 @@ class UsdAMS:
                 up_axis=usd_meta["up_axis"],
                 author=author,
                 comment=comment,
-                review_id=review.id,
+                review=Review(status="Pending"),
             )
             self.session.add(version_entry)
             await self.session.commit()
@@ -133,3 +129,28 @@ class UsdAMS:
 
         self.storage.download_file(latest.storage_key, str(dest_path))
         return str(dest_path)
+
+    async def add_review_to_latest(
+        self,
+        asset_name: str,
+        department_name: str,
+        status: str,
+        reviewer: str = None,
+        review_comment: str = None,
+    ) -> Version:
+        version: Version = await self.repo.get_latest_version(
+            asset_name, department_name
+        )
+        if not version:
+            raise VersionsNotFoundError(asset_name, department_name)
+
+        await self.session.refresh(version, ["review"])
+
+        version.review.status = status
+        version.review.reviewer = reviewer
+        version.review.comment = review_comment
+
+        await self.session.commit()
+        await self.session.refresh(version, ["review"])
+
+        return version
