@@ -1,69 +1,53 @@
 from pathlib import Path
 from typing import List
 
-from sqlalchemy.future import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.database.connection import db_manager
-from src.database.models import Asset, Department, Version
+from src.database.models import Asset, Department, Review, Version
+from src.database.repository import AssetRepository
 from src.exceptions import (
     AssetNotFoundError,
-    DepartmentNotFoundError,
+    ReviewStatusChangeNotAllowedError,
     VersionsNotFoundError,
 )
-from src.storage.storage_client import ObjectStorageClient
+from src.storage.storage import StorageClientProtocol
 from src.usd.core import UsdCore
 
 
 class UsdAMS:
-    """Main Facade to orchestrate DB, Object Storage and USD."""
+    """Main Facade orchestrating Database, Object Storage, and USD integrations."""
 
-    def __init__(self):
-        self.storage = ObjectStorageClient()
+    def __init__(self, session: AsyncSession, storage_client: StorageClientProtocol):
+        """
+        Injects the active request-scoped database session and storage client.
+        """
+        self.session = session
+        self.storage = storage_client
+        self.repo = AssetRepository(session)
 
     async def save_asset(self, name: str, asset_type: str) -> Asset:
-        """Save new unique Asset."""
-        session: Session = db_manager.get_session()
-        try:
-            stmt = select(Asset).filter_by(name=name)
-            result = await session.execute(stmt)
-            existing = result.scalars().first()
-            if existing:
-                return existing
+        """Save a new unique Asset or return the existing matching asset record."""
 
-            new_asset = Asset(name=name, asset_type=asset_type)
-            session.add(new_asset)
-            await session.commit()
-            await session.refresh(new_asset)
-            return new_asset
-        finally:
-            await session.close()
+        existing = await self.repo.get_by_name(name)
+        if existing:
+            return existing
+
+        new_asset = Asset(name=name, asset_type=asset_type)
+        self.session.add(new_asset)
+        await self.session.commit()
+        await self.session.refresh(new_asset)
+        return new_asset
 
     async def get_asset(self, name: str) -> Asset:
-        """Get Asset by name."""
-        session: Session = db_manager.get_session()
-        try:
-            stmt = select(Asset).filter_by(name=name)
-            result = await session.execute(stmt)
-            asset = result.scalars().first()
-            if not asset:
-                raise AssetNotFoundError(name)
-            return asset
-        finally:
-            await session.close()
+        """Get Asset metadata record by its name."""
+        asset = await self.repo.get_by_name(name)
+        if not asset:
+            raise AssetNotFoundError(name)
+        return asset
 
     async def get_all_assets(self) -> List[Asset]:
-        """Get all available Assets list."""
-        session: Session = db_manager.get_session()
-        try:
-            stmt = select(Asset).options(
-                selectinload(Asset.departments).selectinload(Department.versions)
-            )
-            result = await session.execute(stmt)
-            assets = result.scalars().all()
-            return assets
-        finally:
-            await session.close()
+        """Get the full list of available Assets with preloaded dependencies."""
+        return await self.repo.get_all_with_relations()
 
     async def publish_version(
         self,
@@ -74,57 +58,43 @@ class UsdAMS:
         comment: str = "",
     ) -> Version:
         """
-        Publish automatitation:
-        1. Get or create Department for Asset
-        2. Validate USD file.
-        3. Calculate next version.
-        4. Record USD metadata.
-        5. Save USD file to Object Storage.
-        6. Save data in Database.
+        Automate USD ingestion pipeline:
+        1. Validate raw USD parameters out-of-transaction.
+        2. Verify database links and safely map departments.
+        3. Evaluate tracking numbers via DB history.
+        4. Apply asset updates to filesystem.
+        5. Upload file contents to Cloud Storage.
+        6. Commit structured schema values to operational databases.
         """
-        session: Session = db_manager.get_session()
+        usd_meta = UsdCore.validate_and_extract_metadata(local_usd_path)
+        ext = usd_meta["usd_format"]
+
         try:
-            stmt = select(Asset).filter_by(name=asset_name)
-            result = await session.execute(stmt)
-            asset = result.scalars().first()
+            asset = await self.repo.get_by_name(asset_name)
             if not asset:
                 raise AssetNotFoundError(asset_name)
 
-            # 1. Get or create Department
-            stmt_dept = select(Department).filter_by(
-                asset_id=asset.id, name=department_name
-            )
-            result_dept = await session.execute(stmt_dept)
-            department = result_dept.scalars().first()
+            department = await self.repo.get_department(asset.id, department_name)
             if not department:
                 department = Department(asset_id=asset.id, name=department_name)
-                session.add(department)
-                await session.flush()
+                self.session.add(department)
+                await self.session.flush()
 
-            # 2. Validate USD file
-            usd_meta = UsdCore.validate_and_extract_metadata(local_usd_path)
-
-            # 2. Get next version
-            stmt_version = (
-                select(Version)
-                .where(Version.department_id == department.id)
-                .order_by(Version.version_number.desc())
+            latest_version = await self.repo.get_latest_version(
+                asset_name, department_name
             )
-            result_version = await session.execute(stmt_version)
-            last_version = result_version.scalars().first()
-            next_version_num = (last_version.version_number + 1) if last_version else 1
+            next_version_num = (
+                (latest_version.version_number + 1) if latest_version else 1
+            )
             version_str = f"v{next_version_num:03d}"
 
-            # 3. Record USD metadata
+            # Handle local system file writes and storage interactions
             UsdCore.add_metadata(local_usd_path, version_str, author)
 
-            # 4. Save USD to Object Storage
-            ext = usd_meta["usd_format"]
-            # [PROJECT]_[ASSET_NAME/SHOT]_[DEPARTMENT/LAYER]_[VERSION].[EXT]
             storage_key = f"assets/{asset.name}/{department.name}/{asset.name}_{department.name}_{version_str}.{ext}"
             self.storage.upload_file(local_usd_path, storage_key)
 
-            # 5. Save data in Database
+            # Persist DB Transaction
             version_entry = Version(
                 department_id=department.id,
                 version_number=next_version_num,
@@ -133,48 +103,68 @@ class UsdAMS:
                 up_axis=usd_meta["up_axis"],
                 author=author,
                 comment=comment,
+                review=Review(status="Pending"),
             )
-            session.add(version_entry)
-            await session.commit()
-            await session.refresh(version_entry)
-            return version_entry
-        except Exception as e:
-            await session.rollback()
-            raise e
-        finally:
-            await session.close()
+            self.session.add(version_entry)
+            await self.session.commit()
+
+            return await self.repo.get_version_with_review(version_entry.id)
+        except Exception:
+            await self.session.rollback()
+            raise
 
     async def get_latest_version_path(
         self, asset_name: str, department_name: str, download_dir: str
     ) -> str:
-        """Resolve and get latest version path."""
-        session = db_manager.get_session()
-        try:
-            stmt = (
-                select(Asset)
-                .join(Asset.departments)
-                .filter(Asset.name == asset_name, Department.name == department_name)
-                .options(
-                    selectinload(Asset.departments).selectinload(Department.versions)
-                )
-            )
-            result = await session.execute(stmt)
-            asset = result.scalars().first()
-            if not asset:
-                raise DepartmentNotFoundError(asset_name, department_name)
+        """Resolve database references and download the latest asset version locally."""
+        asset = await self.repo.get_by_name(asset_name)
+        if not asset:
+            raise AssetNotFoundError(asset_name)
 
-            target_dept = asset.departments[0]
-            if not target_dept.versions:
-                raise VersionsNotFoundError(asset_name, department_name)
+        latest = await self.repo.get_latest_version(asset_name, department_name)
+        if not latest:
+            raise VersionsNotFoundError(asset_name, department_name)
 
-            latest: Version = max(target_dept.versions, key=lambda v: v.version_number)
-            version_str = f"v{latest.version_number:03d}"
-            dest_path = (
-                Path(download_dir)
-                / f"{asset.name}_{department_name}_{version_str}.{latest.usd_format}"
-            )
+        version_str = f"v{latest.version_number:03d}"
+        dest_path = (
+            Path(download_dir)
+            / f"{asset_name}_{department_name}_{version_str}.{latest.usd_format}"
+        )
 
-            self.storage.download_file(latest.storage_key, str(dest_path))
-            return str(dest_path)
-        finally:
-            await session.close()
+        self.storage.download_file(latest.storage_key, str(dest_path))
+        return str(dest_path)
+
+    async def add_review_to_latest(
+        self,
+        asset_name: str,
+        department_name: str,
+        status: str,
+        reviewer: str = None,
+        review_comment: str = None,
+    ) -> Version:
+        version: Version = await self.repo.get_latest_version(
+            asset_name, department_name
+        )
+        if not version:
+            raise VersionsNotFoundError(asset_name, department_name)
+
+        await self.session.refresh(version, ["review"])
+
+        if not self.can_review_change_status(version.review.status, status):
+            raise ReviewStatusChangeNotAllowedError(version.review.status, status)
+
+        version.review.status = status
+        version.review.reviewer = reviewer
+        version.review.comment = review_comment
+
+        await self.session.commit()
+        await self.session.refresh(version, ["review"])
+
+        return version
+
+    def can_review_change_status(self, old_status, new_status) -> bool:
+        allowed_transitions = {
+            "Pending": {"In progress"},
+            "In progress": {"Approved", "Rejected"},
+        }
+        return new_status in allowed_transitions.get(old_status, set())

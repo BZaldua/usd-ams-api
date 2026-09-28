@@ -1,7 +1,8 @@
 import os
 import shutil
+from typing import Literal
 
-from fastapi import APIRouter, File, Form, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 from fastapi.responses import FileResponse
 
 from config.settings import settings
@@ -11,16 +12,15 @@ from src.api.schemas import (
     AssetResponse,
     VersionResponse,
 )
+from src.dependencies import get_usd_ams
 from src.exceptions import UnsupportedFileExtensionError
 from src.manager import UsdAMS
 
 router = APIRouter(prefix="/api/v1", tags=["AMS - API"])
 
-manager = UsdAMS()
-
 
 @router.get("/assets", response_model=AssetListResponse)
-async def get_all_assets():
+async def get_all_assets(manager: UsdAMS = Depends(get_usd_ams)):
     """Return a list of all Assets"""
     assets = await manager.get_all_assets()
     return {"assets": assets}
@@ -29,7 +29,7 @@ async def get_all_assets():
 @router.post(
     "/assets", response_model=AssetResponse, status_code=status.HTTP_201_CREATED
 )
-async def create_asset(asset_data: AssetCreate):
+async def create_asset(asset_data: AssetCreate, manager: UsdAMS = Depends(get_usd_ams)):
     """Create new Asset."""
     asset = await manager.save_asset(
         name=asset_data.name, asset_type=asset_data.asset_type
@@ -38,7 +38,7 @@ async def create_asset(asset_data: AssetCreate):
 
 
 @router.get("/assets/{name}", response_model=AssetResponse)
-async def get_asset(name: str):
+async def get_asset(name: str, manager: UsdAMS = Depends(get_usd_ams)):
     """Get metadata of an Asset given its name."""
     asset = await manager.get_asset(name)
     return asset
@@ -55,6 +55,7 @@ async def publish_usd_version(
     author: str = Form(...),
     comment: str = Form(""),
     file: UploadFile = File(...),
+    manager: UsdAMS = Depends(get_usd_ams),
 ):
     # 1. Validate extension
     ext = file.filename.split(".")[-1].lower() if file.filename else ""
@@ -86,7 +87,9 @@ async def publish_usd_version(
 @router.get(
     "/assets/{asset_name}/{department_name}/resolve", response_class=FileResponse
 )
-async def resolve_and_download_latest(asset_name: str, department_name: str):
+async def resolve_and_download_latest(
+    asset_name: str, department_name: str, manager: UsdAMS = Depends(get_usd_ams)
+):
     """
     Downloads latest stable version of an asset into local workspace and sends content
     to the artist as a binary flow.
@@ -102,3 +105,18 @@ async def resolve_and_download_latest(asset_name: str, department_name: str):
         filename=os.path.basename(resolved_local_file),
         media_type="application/octet-stream",
     )
+
+
+@router.put("/assets/{asset_name}/{department_name}/review")
+async def update_latest_review(
+    asset_name: str,
+    department_name: str,
+    reviewer: str = Form(""),
+    review_comment: str = Form(""),
+    review_status: Literal["In progress", "Rejected", "Approved"] = Form(...),
+    manager: UsdAMS = Depends(get_usd_ams),
+):
+    updated_version = await manager.add_review_to_latest(
+        asset_name, department_name, review_status, reviewer, review_comment
+    )
+    return updated_version

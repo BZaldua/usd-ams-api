@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from src.exceptions import (
     AssetNotFoundError,
     DepartmentNotFoundError,
+    ReviewStatusChangeNotAllowedError,
     UnsupportedFileExtensionError,
     VersionsNotFoundError,
 )
@@ -27,6 +28,12 @@ async def unsupported_file_extension_handler(
     return JSONResponse(status_code=422, content={"message": exc.message})
 
 
+async def review_status_change_not_allowed_handler(
+    req: Request, exc: ReviewStatusChangeNotAllowedError
+):
+    return JSONResponse(status_code=400, content={"message": exc.message})
+
+
 async def universal_exception_handler(req: Request, exc: Exception):
     return JSONResponse(
         status_code=500,
@@ -40,5 +47,8 @@ def register_exception_handlers(app: FastAPI):
     app.add_exception_handler(VersionsNotFoundError, versions_not_found_handler)
     app.add_exception_handler(
         UnsupportedFileExtensionError, unsupported_file_extension_handler
+    )
+    app.add_exception_handler(
+        ReviewStatusChangeNotAllowedError, review_status_change_not_allowed_handler
     )
     app.add_exception_handler(Exception, universal_exception_handler)

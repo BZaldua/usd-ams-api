@@ -18,3 +18,10 @@ class VersionsNotFoundError(Exception):
 class UnsupportedFileExtensionError(Exception):
     def __init__(self, extension: str):
         self.message = f"Sent file extension '.{extension}' is not supported."
+
+
+class ReviewStatusChangeNotAllowedError(Exception):
+    def __init__(self, old_status: str, new_status: str):
+        self.message = (
+            f"Review status from '{old_status}' to '{new_status}' not allowed."
+        )
