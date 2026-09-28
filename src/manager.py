@@ -5,7 +5,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database.models import Asset, Department, Review, Version
 from src.database.repository import AssetRepository
-from src.exceptions import AssetNotFoundError, VersionsNotFoundError
+from src.exceptions import (
+    AssetNotFoundError,
+    ReviewStatusChangeNotAllowedError,
+    VersionsNotFoundError,
+)
 from src.storage.storage import StorageClientProtocol
 from src.usd.core import UsdCore
 
@@ -146,6 +150,9 @@ class UsdAMS:
 
         await self.session.refresh(version, ["review"])
 
+        if not self.can_review_change_status(version.review.status, status):
+            raise ReviewStatusChangeNotAllowedError(version.review.status, status)
+
         version.review.status = status
         version.review.reviewer = reviewer
         version.review.comment = review_comment
@@ -154,3 +161,10 @@ class UsdAMS:
         await self.session.refresh(version, ["review"])
 
         return version
+
+    def can_review_change_status(self, old_status, new_status) -> bool:
+        allowed_transitions = {
+            "Pending": {"In progress"},
+            "In progress": {"Approved", "Rejected"},
+        }
+        return new_status in allowed_transitions.get(old_status, set())
