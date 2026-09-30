@@ -6,6 +6,7 @@ from src.exceptions import (
     DepartmentNotFoundError,
     ReviewStatusChangeNotAllowedError,
     UnsupportedFileExtensionError,
+    UsdValidationError,
     VersionsNotFoundError,
 )
 
@@ -34,6 +35,12 @@ async def review_status_change_not_allowed_handler(
     return JSONResponse(status_code=400, content={"message": exc.message})
 
 
+async def usd_validation_handler(req: Request, exc: UsdValidationError):
+    return JSONResponse(
+        status_code=400, content={"message": exc.message, "details": exc.errors}
+    )
+
+
 async def universal_exception_handler(req: Request, exc: Exception):
     return JSONResponse(
         status_code=500,
@@ -51,4 +58,5 @@ def register_exception_handlers(app: FastAPI):
     app.add_exception_handler(
         ReviewStatusChangeNotAllowedError, review_status_change_not_allowed_handler
     )
+    app.add_exception_handler(UsdValidationError, usd_validation_handler)
     app.add_exception_handler(Exception, universal_exception_handler)
