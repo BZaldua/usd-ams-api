@@ -1,12 +1,12 @@
 import os
 
-from pxr import Sdf, Usd, UsdGeom
+from pxr import Sdf, Usd, UsdGeom, UsdValidation, Tf
 
 
 class UsdCore:
 
     @staticmethod
-    def validate_and_extract_metadata(file_path: str) -> dict:
+    def extract_metadata(file_path: str) -> dict:
         """Opens Stage and extracts Layer metadata."""
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"No USD file found in: {file_path}")
@@ -33,3 +33,21 @@ class UsdCore:
             layer.comment = f"Version: {version_string}"
             layer.customLayerData = {"version": version_string, "author": author}
             layer.Save()
+
+    @staticmethod
+    def sanity_check(file_path: str) -> UsdValidation.ValidationErrorVector:
+        if not os.path.exists(file_path):
+            raise FileNotFoundError(f"No USD file found in: {file_path}")
+
+        try:
+            stage = Usd.Stage.Open(file_path)
+        except Tf.ErrorException as _:
+            raise ValueError("Critical error, USD file could not be parsed.")
+
+        if not stage:
+            raise ValueError(f"File {file_path} is not a USD file or it is broken.")
+
+        registry = UsdValidation.ValidationRegistry()
+        validators = registry.GetOrLoadAllValidators()
+        ctx = UsdValidation.ValidationContext(validators)
+        return ctx.Validate(stage)

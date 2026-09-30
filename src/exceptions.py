@@ -1,3 +1,6 @@
+from pxr import UsdValidation
+
+
 class AssetNotFoundError(Exception):
     def __init__(self, asset_name: str):
         self.message = f"Asset '{asset_name}' does not exist."
@@ -25,3 +28,39 @@ class ReviewStatusChangeNotAllowedError(Exception):
         self.message = (
             f"Review status from '{old_status}' to '{new_status}' not allowed."
         )
+
+
+class UsdValidationError(Exception):
+    def __init__(self, errors: UsdValidation.ValidationErrorVector):
+        self.message = "File is not correctly formed."
+        self.errors = self._parse_errors(errors)
+
+    def _parse_errors(self, validation_errors) -> list:
+        parsed_list = []
+        for error in validation_errors:
+            raw_type = str(error.GetType())
+            clean_type = raw_type.split(".")[-1]
+
+            raw_id = (
+                error.GetIdentifier().GetString()
+                if hasattr(error.GetIdentifier(), "GetString")
+                else str(error.GetIdentifier())
+            )
+            parts = raw_id.split(":")
+            rule_name = parts[-1] if parts else raw_id
+
+            error_data = {
+                "severity": clean_type,
+                "rule": rule_name,
+                "message": self._clean_message(error.GetMessage()),
+            }
+            parsed_list.append(error_data)
+        return parsed_list
+
+    def _clean_message(self, message: str) -> str:
+        if "<" in message and ">" in message:
+            before_tag = message.split("<")[0]
+            after_tag = message.split(">")[1]
+            message = before_tag + after_tag
+
+        return " ".join(message.split()).capitalize()

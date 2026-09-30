@@ -8,6 +8,7 @@ from src.database.repository import AssetRepository
 from src.exceptions import (
     AssetNotFoundError,
     ReviewStatusChangeNotAllowedError,
+    UsdValidationError,
     VersionsNotFoundError,
 )
 from src.storage.storage import StorageClientProtocol
@@ -66,7 +67,11 @@ class UsdAMS:
         5. Upload file contents to Cloud Storage.
         6. Commit structured schema values to operational databases.
         """
-        usd_meta = UsdCore.validate_and_extract_metadata(local_usd_path)
+        sanity_errors = UsdCore.sanity_check(local_usd_path)
+        if sanity_errors:
+            raise UsdValidationError(sanity_errors)
+
+        usd_meta = UsdCore.extract_metadata(local_usd_path)
         ext = usd_meta["usd_format"]
 
         try:
