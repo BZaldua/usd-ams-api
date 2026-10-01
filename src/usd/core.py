@@ -1,6 +1,6 @@
 import os
 
-from pxr import Sdf, Usd, UsdGeom, UsdValidation, Tf
+from pxr import Sdf, Tf, Usd, UsdGeom, UsdValidation
 
 
 class UsdCore:
