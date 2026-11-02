@@ -84,11 +84,13 @@ class UsdAMS:
         ext = usd_meta["usd_format"]
 
         try:
-            asset = await self.repo.get_by_name(asset_name)
+            asset = await self.repo.get_asset_by_name(asset_name)
             if not asset:
                 raise AssetNotFoundError(asset_name)
 
-            department = await self.repo.get_department(asset.id, department_name)
+            department = await self.repo.get_department_by_asset_id_and_department_name(
+                asset.id, department_name
+            )
             if not department:
                 department = Department(asset_id=asset.id, name=department_name)
                 self.session.add(department)
@@ -131,7 +133,7 @@ class UsdAMS:
         self, asset_name: str, department_name: str, download_dir: str
     ) -> str:
         """Resolve database references and download the latest asset version locally."""
-        asset = await self.repo.get_by_name(asset_name)
+        asset = await self.repo.get_asset_by_name(asset_name)
         if not asset:
             raise AssetNotFoundError(asset_name)
 

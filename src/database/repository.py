@@ -2,7 +2,7 @@ from typing import List, Optional
 
 from sqlalchemy import distinct, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
 from .models import Asset, Department, Version
 
@@ -18,6 +18,14 @@ class AssetRepository:
         query = select(Department)
         result = await self.session.execute(query)
         return result.scalars().all()
+
+    async def get_department_by_asset_id_and_department_name(
+        self, asset_id: int, dept_name: str
+    ) -> Optional[Department]:
+        """Fetch a specific Department linked to an Asset ID."""
+        stmt = select(Department).filter_by(asset_id=asset_id, name=dept_name)
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
 
     async def get_all_assets(self) -> List[Asset]:
         """Fetch all assets"""
@@ -47,6 +55,7 @@ class AssetRepository:
         """Get all versions of a specific asset through Departments"""
         query = (
             select(Version)
+            .options(selectinload(Version.review))
             .join(Department, Version.department_id == Department.id)
             .where(Department.asset_id == asset_id)
             # .options(selectinload(Version.department))
