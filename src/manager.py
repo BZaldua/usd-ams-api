@@ -152,19 +152,22 @@ class UsdAMS:
         self.storage.download_file(latest.storage_key, str(dest_path))
         return str(dest_path)
 
-    async def add_review_to_latest(
+    async def add_review_to_version(
         self,
-        asset_name: str,
-        department_name: str,
+        asset: Asset,
+        department: Department,
+        version_number: int,
         status: str,
         reviewer: str = None,
         review_comment: str = None,
     ) -> Version:
-        version: Version = await self.repo.get_latest_version(
-            asset_name, department_name
+        version: Version = (
+            await self.repo.get_version_by_asset_id_department_id_and_version_number(
+                asset.id, department.id, version_number
+            )
         )
         if not version:
-            raise VersionsNotFoundError(asset_name, department_name)
+            raise VersionsNotFoundError(asset.name, department.name)
 
         await self.session.refresh(version, ["review"])
 

@@ -23,7 +23,7 @@ class AssetRepository:
         """Fetch a Department by ID."""
         stmt = select(Department).where(Department.id == id)
         result = await self.session.execute(stmt)
-        return result.scalars().first()
+        return result.scalar_one_or_none()
 
     async def get_all_assets(self) -> List[Asset]:
         """Fetch all assets"""
@@ -47,7 +47,7 @@ class AssetRepository:
         """Fetch an Asset directly by its unique name."""
         query = select(Asset).filter_by(name=name)
         result = await self.session.execute(query)
-        return result.scalars().first()
+        return result.scalar_one_or_none()
 
     async def get_versions_by_asset_id(self, asset_id: int) -> List[Version]:
         """Get all versions of a specific asset through Departments"""
@@ -61,25 +61,21 @@ class AssetRepository:
         result = await self.session.execute(query)
         return result.scalars().all()
 
-    async def get_latest_version(
-        self, asset_id: int, department_id: int
+    async def get_version_by_asset_id_department_id_and_version_number(
+        self, asset_id: int, department_id: int, version_number: int
     ) -> Optional[Version]:
         """Retrieve the single most recent version using native DB ordering (LIMIT 1)."""
         stmt = (
             select(Version)
             .join(Version.department)
             .join(Department.asset)
-            .filter(Asset.id == asset_id, Department.id == department_id)
+            .filter(
+                Asset.id == asset_id,
+                Department.id == department_id,
+                Version.version_number == version_number,
+            )
             .order_by(Version.version_number.desc())
             .limit(1)
         )
         result = await self.session.execute(stmt)
-        return result.scalars().first()
-
-    async def get_version_with_review(self, version_id: int) -> Optional[Version]:
-        """Fetch a specific Version eagerly loading its associated Review record."""
-        stmt = (
-            select(Version).options(joinedload(Version.review)).filter_by(id=version_id)
-        )
-        result = await self.session.execute(stmt)
-        return result.scalars().first()
+        return result.scalar_one_or_none()

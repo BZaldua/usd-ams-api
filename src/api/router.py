@@ -141,16 +141,22 @@ async def resolve_and_download_latest(
     )
 
 
-@router.put("/assets/{asset_id}/{department_id}/review")
-async def update_latest_review(
+@router.put(
+    "/assets/{asset_id}/departments/{department_id}/versions/{version_number}/review"
+)
+async def update_version_review(
     asset_id: int,
     department_id: int,
+    version_number: int,
     reviewer: str = Form(""),
     review_comment: str = Form(""),
     review_status: Literal["In progress", "Rejected", "Approved"] = Form(...),
     manager: UsdAMS = Depends(get_usd_ams),
 ):
-    updated_version = await manager.add_review_to_latest(
-        asset_id, department_id, review_status, reviewer, review_comment
+    asset = await manager.get_asset(asset_id)
+    department = await manager.get_department(department_id)
+
+    updated_version = await manager.add_review_to_version(
+        asset, department, version_number, review_status, reviewer, review_comment
     )
     return updated_version
