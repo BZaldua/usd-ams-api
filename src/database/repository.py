@@ -19,11 +19,9 @@ class AssetRepository:
         result = await self.session.execute(query)
         return result.scalars().all()
 
-    async def get_department_by_asset_id_and_department_name(
-        self, asset_id: int, dept_name: str
-    ) -> Optional[Department]:
-        """Fetch a specific Department linked to an Asset ID."""
-        stmt = select(Department).filter_by(asset_id=asset_id, name=dept_name)
+    async def get_department_by_id(self, id: int) -> Optional[Department]:
+        """Fetch a Department by ID."""
+        stmt = select(Department).where(Department.id == id)
         result = await self.session.execute(stmt)
         return result.scalars().first()
 
@@ -64,14 +62,14 @@ class AssetRepository:
         return result.scalars().all()
 
     async def get_latest_version(
-        self, asset_name: str, department_name: str
+        self, asset_id: int, department_id: int
     ) -> Optional[Version]:
         """Retrieve the single most recent version using native DB ordering (LIMIT 1)."""
         stmt = (
             select(Version)
             .join(Version.department)
             .join(Department.asset)
-            .filter(Asset.name == asset_name, Department.name == department_name)
+            .filter(Asset.id == asset_id, Department.id == department_id)
             .order_by(Version.version_number.desc())
             .limit(1)
         )

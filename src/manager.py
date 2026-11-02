@@ -3,10 +3,12 @@ from typing import List
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.settings import settings
 from src.database.models import Asset, Department, Review, Version
 from src.database.repository import AssetRepository
 from src.exceptions import (
     AssetNotFoundError,
+    DepartmentNotFoundError,
     ReviewStatusChangeNotAllowedError,
     UsdValidationError,
     VersionsNotFoundError,
@@ -46,6 +48,20 @@ class UsdAMS:
 
         return await self.repo.get_versions_by_asset_id(asset_id)
 
+    async def get_department(self, department_id: int) -> Department:
+        """Get a specific Department info"""
+        department = await self.repo.get_department_by_id(department_id)
+        if not department:
+            raise DepartmentNotFoundError()
+        return department
+
+    async def get_asset(self, asset_id: int) -> Asset:
+        """Get Asset data"""
+        asset = await self.repo.get_asset_by_id(asset_id)
+        if not asset:
+            raise AssetNotFoundError(asset_id)
+        return asset
+
     async def save_asset(self, name: str, asset_type: str) -> Asset:
         """Save a new unique Asset or return the existing matching asset record."""
 
@@ -61,8 +77,8 @@ class UsdAMS:
 
     async def publish_version(
         self,
-        asset_name: str,
-        department_name: str,
+        asset: Asset,
+        department: Department,
         local_usd_path: str,
         author: str,
         comment: str = "",
@@ -76,29 +92,15 @@ class UsdAMS:
         5. Upload file contents to Cloud Storage.
         6. Commit structured schema values to operational databases.
         """
-        sanity_errors = UsdCore.sanity_check(local_usd_path)
-        if sanity_errors:
-            raise UsdValidationError(sanity_errors)
-
-        usd_meta = UsdCore.extract_metadata(local_usd_path)
-        ext = usd_meta["usd_format"]
-
         try:
-            asset = await self.repo.get_asset_by_name(asset_name)
-            if not asset:
-                raise AssetNotFoundError(asset_name)
+            sanity_errors = UsdCore.sanity_check(local_usd_path)
+            if sanity_errors:
+                raise UsdValidationError(sanity_errors)
 
-            department = await self.repo.get_department_by_asset_id_and_department_name(
-                asset.id, department_name
-            )
-            if not department:
-                department = Department(asset_id=asset.id, name=department_name)
-                self.session.add(department)
-                await self.session.flush()
+            usd_meta = UsdCore.extract_metadata(local_usd_path)
+            ext = usd_meta["usd_format"]
 
-            latest_version = await self.repo.get_latest_version(
-                asset_name, department_name
-            )
+            latest_version = await self.repo.get_latest_version(asset.id, department.id)
             next_version_num = (
                 (latest_version.version_number + 1) if latest_version else 1
             )

@@ -74,13 +74,13 @@ async def create_asset(asset_data: AssetCreate, manager: UsdAMS = Depends(get_us
 
 
 @router.post(
-    "/assets/{asset_name}/publish",
+    "/assets/{asset_id}/departments/{department_id}/publish",
     response_model=VersionResponse,
     status_code=status.HTTP_201_CREATED,
 )
 async def publish_usd_version(
-    asset_name: str,
-    department_name: str = Form(...),
+    asset_id: int,
+    department_id: int,
     author: str = Form(...),
     comment: str = Form(""),
     file: UploadFile = File(...),
@@ -91,16 +91,20 @@ async def publish_usd_version(
     if ext not in ["usd", "usda", "usdc"]:
         raise UnsupportedFileExtensionError(ext)
 
+    # 2. Fetch Asset & Department content
+    asset = await manager.get_asset(asset_id)
+    department = await manager.get_department(department_id)
+
     # 2. Save file in cache
-    temp_local_path = settings.WORKSPACE_CACHE / f"upload_{asset_name}_{file.filename}"
+    temp_local_path = settings.WORKSPACE_CACHE / f"upload_{asset.name}_{file.filename}"
     try:
         with temp_local_path.open("wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
 
         # 3. Save tmp file
         version_record = await manager.publish_version(
-            asset_name=asset_name,
-            department_name=department_name,
+            asset=asset,
+            department=department,
             local_usd_path=str(temp_local_path),
             author=author,
             comment=comment,
@@ -114,7 +118,8 @@ async def publish_usd_version(
 
 
 @router.get(
-    "/assets/{asset_name}/{department_name}/resolve", response_class=FileResponse
+    "/assets/{asset_name}/departments/{department_name}/resolve",
+    response_class=FileResponse,
 )
 async def resolve_and_download_latest(
     asset_name: str, department_name: str, manager: UsdAMS = Depends(get_usd_ams)
@@ -136,16 +141,16 @@ async def resolve_and_download_latest(
     )
 
 
-@router.put("/assets/{asset_name}/{department_name}/review")
+@router.put("/assets/{asset_id}/{department_id}/review")
 async def update_latest_review(
-    asset_name: str,
-    department_name: str,
+    asset_id: int,
+    department_id: int,
     reviewer: str = Form(""),
     review_comment: str = Form(""),
     review_status: Literal["In progress", "Rejected", "Approved"] = Form(...),
     manager: UsdAMS = Depends(get_usd_ams),
 ):
     updated_version = await manager.add_review_to_latest(
-        asset_name, department_name, review_status, reviewer, review_comment
+        asset_id, department_id, review_status, reviewer, review_comment
     )
     return updated_version

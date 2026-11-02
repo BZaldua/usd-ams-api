@@ -7,10 +7,8 @@ class AssetNotFoundError(Exception):
 
 
 class DepartmentNotFoundError(Exception):
-    def __init__(self, asset_name: str, department_name: str):
-        self.message = (
-            f"No '{department_name}' department found for asset '{asset_name}'."
-        )
+    def __init__(self):
+        self.message = f"Requested department does not exist."
 
 
 class VersionsNotFoundError(Exception):
