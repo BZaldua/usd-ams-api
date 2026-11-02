@@ -26,10 +26,30 @@ class UsdAMS:
         self.storage = storage_client
         self.repo = AssetRepository(session)
 
+    async def list_departments(self) -> List[Department]:
+        """Get list of all Departments"""
+        return await self.repo.get_all_departments()
+
+    async def list_assets(self) -> List[Asset]:
+        """Get list of all Assets"""
+        return await self.repo.get_all_assets()
+
+    async def list_asset_types(self) -> List[str]:
+        """Get list of types of Assets"""
+        return await self.repo.get_asset_types()
+
+    async def get_versions_for_asset(self, asset_id: int) -> List[Version]:
+        """Get list of Versions of an Asset by ID"""
+        asset = await self.repo.get_asset_by_id(asset_id)
+        if not asset:
+            raise AssetNotFoundError(asset_id)
+
+        return await self.repo.get_versions_by_asset_id(asset_id)
+
     async def save_asset(self, name: str, asset_type: str) -> Asset:
         """Save a new unique Asset or return the existing matching asset record."""
 
-        existing = await self.repo.get_by_name(name)
+        existing = await self.repo.get_asset_by_name(name)
         if existing:
             return existing
 
@@ -38,17 +58,6 @@ class UsdAMS:
         await self.session.commit()
         await self.session.refresh(new_asset)
         return new_asset
-
-    async def get_asset(self, name: str) -> Asset:
-        """Get Asset metadata record by its name."""
-        asset = await self.repo.get_by_name(name)
-        if not asset:
-            raise AssetNotFoundError(name)
-        return asset
-
-    async def get_all_assets(self) -> List[Asset]:
-        """Get the full list of available Assets with preloaded dependencies."""
-        return await self.repo.get_all_with_relations()
 
     async def publish_version(
         self,
@@ -155,7 +164,7 @@ class UsdAMS:
 
         await self.session.refresh(version, ["review"])
 
-        if not self.can_review_change_status(version.review.status, status):
+        if not self._can_review_change_status(version.review.status, status):
             raise ReviewStatusChangeNotAllowedError(version.review.status, status)
 
         version.review.status = status
@@ -167,7 +176,7 @@ class UsdAMS:
 
         return version
 
-    def can_review_change_status(self, old_status, new_status) -> bool:
+    def _can_review_change_status(self, old_status, new_status) -> bool:
         allowed_transitions = {
             "Pending": {"In progress"},
             "In progress": {"Approved", "Rejected"},

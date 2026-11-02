@@ -8,9 +8,12 @@ from fastapi.responses import FileResponse
 from config.settings import settings
 from src.api.schemas import (
     AssetCreate,
-    AssetListResponse,
     AssetResponse,
+    AssetsListResponse,
+    AssetTypesListResponse,
+    DepartmentsResponse,
     VersionResponse,
+    VersionsListResponse,
 )
 from src.dependencies import get_usd_ams
 from src.exceptions import UnsupportedFileExtensionError
@@ -19,11 +22,44 @@ from src.manager import UsdAMS
 router = APIRouter(prefix="/api/v1", tags=["AMS - API"])
 
 
-@router.get("/assets", response_model=AssetListResponse)
+@router.get(
+    "/departments", response_model=DepartmentsResponse, status_code=status.HTTP_200_OK
+)
+async def get_all_departmentS(manager: UsdAMS = Depends(get_usd_ams)):
+    """Return a list of all Departments"""
+    departments = await manager.list_departments()
+    return {"departments": departments}
+
+
+@router.get(
+    "/assets", response_model=AssetsListResponse, status_code=status.HTTP_200_OK
+)
 async def get_all_assets(manager: UsdAMS = Depends(get_usd_ams)):
     """Return a list of all Assets"""
-    assets = await manager.get_all_assets()
+    assets = await manager.list_assets()
     return {"assets": assets}
+
+
+@router.get(
+    "/assets/types",
+    response_model=AssetTypesListResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_all_asset_types(manager: UsdAMS = Depends(get_usd_ams)):
+    """Return a list of all Asset types"""
+    types = await manager.list_asset_types()
+    return {"types": types}
+
+
+@router.get(
+    "/asset/{asset_id}/versions",
+    response_model=VersionsListResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_asset_versions(asset_id: int, manager: UsdAMS = Depends(get_usd_ams)):
+    """Return a specific Asset Version"""
+    asset_versions = await manager.get_versions_for_asset(asset_id)
+    return {"versions": asset_versions}
 
 
 @router.post(
@@ -34,13 +70,6 @@ async def create_asset(asset_data: AssetCreate, manager: UsdAMS = Depends(get_us
     asset = await manager.save_asset(
         name=asset_data.name, asset_type=asset_data.asset_type
     )
-    return asset
-
-
-@router.get("/assets/{name}", response_model=AssetResponse)
-async def get_asset(name: str, manager: UsdAMS = Depends(get_usd_ams)):
-    """Get metadata of an Asset given its name."""
-    asset = await manager.get_asset(name)
     return asset
 
 

@@ -4,18 +4,32 @@ from typing import List, Optional
 from pydantic import BaseModel, Field
 
 
+class DepartmentsResponse(BaseModel):
+    departments: List[str]
+
+
 class AssetCreate(BaseModel):
     name: str = Field(..., min_length=3, max_length=64, example="char_hero_knight")
     asset_type: str = Field(..., min_length=2, max_length=32, example="character")
 
 
 class AssetResponse(BaseModel):
+    id: int
     name: str
     asset_type: str
+    media: Optional[str] = None
     created_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class AssetsListResponse(BaseModel):
+    assets: List[AssetResponse]
+
+
+class AssetTypesListResponse(BaseModel):
+    types: List[str]
 
 
 class ReviewResponse(BaseModel):
@@ -37,23 +51,5 @@ class VersionResponse(BaseModel):
         from_attributes = True
 
 
-class DepartmentResponse(BaseModel):
-    name: str
+class VersionsListResponse(BaseModel):
     versions: List[VersionResponse]
-
-    class Config:
-        from_attributes = True
-
-
-class AssetDetailResponse(BaseModel):
-    name: str
-    asset_type: str
-    created_at: datetime
-    departments: List[DepartmentResponse]
-
-
-class AssetListResponse(BaseModel):
-    assets: List[AssetDetailResponse]
-
-    class Config:
-        from_attributes = True
