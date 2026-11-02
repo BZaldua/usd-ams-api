@@ -117,30 +117,6 @@ async def publish_usd_version(
             os.remove(temp_local_path)
 
 
-@router.get(
-    "/assets/{asset_name}/departments/{department_name}/resolve",
-    response_class=FileResponse,
-)
-async def resolve_and_download_latest(
-    asset_name: str, department_name: str, manager: UsdAMS = Depends(get_usd_ams)
-):
-    """
-    Downloads latest stable version of an asset into local workspace and sends content
-    to the artist as a binary flow.
-    """
-    server_cache_dir = str(settings.WORKSPACE_CACHE)
-    # Get from Object storate to cache
-    resolved_local_file = await manager.get_latest_version_path(
-        asset_name, department_name, server_cache_dir
-    )
-
-    return FileResponse(
-        path=resolved_local_file,
-        filename=os.path.basename(resolved_local_file),
-        media_type="application/octet-stream",
-    )
-
-
 @router.put(
     "/assets/{asset_id}/departments/{department_id}/versions/{version_number}/review"
 )
@@ -160,3 +136,28 @@ async def update_version_review(
         asset, department, version_number, review_status, reviewer, review_comment
     )
     return updated_version
+
+
+@router.get(
+    "/assets/{asset_id}/resolve",
+    response_class=FileResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def resolve_and_download_latest(
+    asset_id: int, manager: UsdAMS = Depends(get_usd_ams)
+):
+    """
+    Downloads latest stable version of an asset into local workspace and sends content
+    to the artist as a binary flow.
+    """
+    asset = await manager.get_asset(asset_id)
+
+    server_cache_dir = str(settings.WORKSPACE_CACHE)
+    # Get from Object storate to cache
+    resolved_local_file = await manager.resolve_asset(asset, server_cache_dir)
+
+    return FileResponse(
+        path=resolved_local_file,
+        filename=os.path.basename(resolved_local_file),
+        media_type="application/octet-stream",
+    )

@@ -1,8 +1,8 @@
 from typing import List, Optional
 
-from sqlalchemy import distinct, select
+from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import selectinload
 
 from .models import Asset, Department, Version
 
@@ -79,3 +79,16 @@ class AssetRepository:
         )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def exists_asset_with_departments(
+        self, asset_id: int, requiered_departments: List[str]
+    ) -> bool:
+        query = (
+            select(func.count(Department.id))
+            .where(Department.asset_id == asset_id)
+            .where(Department.name.in_(requiered_departments))
+        )
+
+        result = await self.session.execute(query)
+        count = result.scalar()
+        return count >= len(requiered_departments)

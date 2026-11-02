@@ -62,3 +62,15 @@ class UsdValidationError(Exception):
             message = before_tag + after_tag
 
         return " ".join(message.split()).capitalize()
+
+
+class MasterFileNotFoundError(Exception):
+    def __init__(self):
+        self.message = (
+            f"Requested master file is not yet available. Model or Rig is missing."
+        )
+
+
+class StorageFileNotFoundError(Exception):
+    def __init__(self, filepath):
+        self.message = f"Asset file {filepath} not found."

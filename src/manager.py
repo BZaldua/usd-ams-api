@@ -3,13 +3,14 @@ from typing import List
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import settings
 from src.database.models import Asset, Department, Review, Version
 from src.database.repository import AssetRepository
 from src.exceptions import (
     AssetNotFoundError,
     DepartmentNotFoundError,
+    MasterFileNotFoundError,
     ReviewStatusChangeNotAllowedError,
+    StorageFileNotFoundError,
     UsdValidationError,
     VersionsNotFoundError,
 )
@@ -131,27 +132,6 @@ class UsdAMS:
             await self.session.rollback()
             raise
 
-    async def get_latest_version_path(
-        self, asset_name: str, department_name: str, download_dir: str
-    ) -> str:
-        """Resolve database references and download the latest asset version locally."""
-        asset = await self.repo.get_asset_by_name(asset_name)
-        if not asset:
-            raise AssetNotFoundError(asset_name)
-
-        latest = await self.repo.get_latest_version(asset_name, department_name)
-        if not latest:
-            raise VersionsNotFoundError(asset_name, department_name)
-
-        version_str = f"v{latest.version_number:03d}"
-        dest_path = (
-            Path(download_dir)
-            / f"{asset_name}_{department_name}_{version_str}.{latest.usd_format}"
-        )
-
-        self.storage.download_file(latest.storage_key, str(dest_path))
-        return str(dest_path)
-
     async def add_review_to_version(
         self,
         asset: Asset,
@@ -189,3 +169,22 @@ class UsdAMS:
             "In progress": {"Approved", "Rejected"},
         }
         return new_status in allowed_transitions.get(old_status, set())
+
+    async def resolve_asset(self, asset: Asset, download_dir: str) -> str:
+        """Resolve database references and download the latest asset version locally."""
+
+        required_deps = ["model", "rig"]
+        exists_master = await self.repo.exists_asset_with_departments(
+            asset.id, required_deps
+        )
+        # if not exists_master:
+        #     raise MasterFileNotFoundError()
+
+        master_key = f"{asset.name}.usda"
+        dest_path = Path(download_dir) / master_key
+
+        try:
+            self.storage.download_file(master_key, str(dest_path))
+            return str(dest_path)
+        except FileNotFoundError:
+            raise StorageFileNotFoundError(master_key)

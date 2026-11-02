@@ -4,7 +4,9 @@ from fastapi.responses import JSONResponse
 from src.exceptions import (
     AssetNotFoundError,
     DepartmentNotFoundError,
+    MasterFileNotFoundError,
     ReviewStatusChangeNotAllowedError,
+    StorageFileNotFoundError,
     UnsupportedFileExtensionError,
     UsdValidationError,
     VersionsNotFoundError,
@@ -48,6 +50,18 @@ async def universal_exception_handler(req: Request, exc: Exception):
     )
 
 
+async def master_file_not_ready_exception_handler(
+    req: Request, exc: MasterFileNotFoundError
+):
+    return JSONResponse(status_code=404, content={"message": exc.message})
+
+
+async def storage_file_not_found_exception_handler(
+    req: Request, exc: StorageFileNotFoundError
+):
+    return JSONResponse(status_code=404, content={"message": exc.message})
+
+
 def register_exception_handlers(app: FastAPI):
     app.add_exception_handler(AssetNotFoundError, asset_not_found_handler)
     app.add_exception_handler(DepartmentNotFoundError, department_not_found_handler)
@@ -59,4 +73,10 @@ def register_exception_handlers(app: FastAPI):
         ReviewStatusChangeNotAllowedError, review_status_change_not_allowed_handler
     )
     app.add_exception_handler(UsdValidationError, usd_validation_handler)
+    app.add_exception_handler(
+        MasterFileNotFoundError, master_file_not_ready_exception_handler
+    )
+    app.add_exception_handler(
+        StorageFileNotFoundError, storage_file_not_found_exception_handler
+    )
     app.add_exception_handler(Exception, universal_exception_handler)
