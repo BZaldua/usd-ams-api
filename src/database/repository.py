@@ -2,7 +2,7 @@ from typing import List, Optional
 
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from .models import Asset, Department, Version
 
@@ -19,11 +19,20 @@ class AssetRepository:
         result = await self.session.execute(query)
         return result.scalars().all()
 
-    async def get_department_by_id(self, id: int) -> Optional[Department]:
+    async def get_department(self, name: str, asset_id: int) -> Optional[Department]:
         """Fetch a Department by ID."""
-        stmt = select(Department).where(Department.id == id)
-        result = await self.session.execute(stmt)
+        query = select(Department).where(
+            Department.name == name, Department.asset_id == asset_id
+        )
+        result = await self.session.execute(query)
         return result.scalar_one_or_none()
+
+    async def add_department(self, name: str, asset_id: int) -> Department:
+        department = Department(name=name, asset_id=asset_id)
+        self.session.add(department)
+        await self.session.commit()
+        await self.session.refresh(department)
+        return department
 
     async def get_all_assets(self) -> List[Asset]:
         """Fetch all assets"""
@@ -49,6 +58,13 @@ class AssetRepository:
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
+    async def add_asset(self, name: str, type: str) -> Asset:
+        asset = Asset(name=name, asset_type=type)
+        self.session.add(asset)
+        await self.session.commit()
+        await self.session.refresh(asset)
+        return asset
+
     async def get_versions_by_asset_id(self, asset_id: int) -> List[Version]:
         """Get all versions of a specific asset through Departments"""
         query = (
@@ -61,23 +77,46 @@ class AssetRepository:
         result = await self.session.execute(query)
         return result.scalars().all()
 
-    async def get_version_by_asset_id_department_id_and_version_number(
-        self, asset_id: int, department_id: int, version_number: int
+    async def get_version_by_asset_id_department_name_and_version_number(
+        self, asset_id: int, department_name: str, version_number: int
     ) -> Optional[Version]:
         """Retrieve the single most recent version using native DB ordering (LIMIT 1)."""
-        stmt = (
+        query = (
             select(Version)
             .join(Version.department)
             .join(Department.asset)
             .filter(
                 Asset.id == asset_id,
-                Department.id == department_id,
+                Department.name == department_name,
                 Version.version_number == version_number,
             )
             .order_by(Version.version_number.desc())
             .limit(1)
         )
-        result = await self.session.execute(stmt)
+        result = await self.session.execute(query)
+        return result.scalar_one_or_none()
+
+    async def get_version_with_review(self, version_id: int) -> Optional[Version]:
+        """Fetch a specific Version eagerly loading its associated Review record."""
+        query = (
+            select(Version).options(joinedload(Version.review)).filter_by(id=version_id)
+        )
+        result = await self.session.execute(query)
+        return result.scalars().first()
+
+    async def get_latest_version(
+        self, asset_id: int, department_id: id
+    ) -> Optional[Version]:
+        """Retrieve the single most recent version using native DB ordering (LIMIT 1)."""
+        query = (
+            select(Version)
+            .join(Version.department)
+            .join(Department.asset)
+            .filter(Asset.id == asset_id, Department.id == department_id)
+            .order_by(Version.version_number.desc())
+            .limit(1)
+        )
+        result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
     async def exists_asset_with_departments(

@@ -25,7 +25,7 @@ router = APIRouter(prefix="/api/v1", tags=["AMS - API"])
 @router.get(
     "/departments", response_model=DepartmentsResponse, status_code=status.HTTP_200_OK
 )
-async def get_all_departmentS(manager: UsdAMS = Depends(get_usd_ams)):
+async def get_all_departments(manager: UsdAMS = Depends(get_usd_ams)):
     """Return a list of all Departments"""
     departments = await manager.list_departments()
     return {"departments": departments}
@@ -74,13 +74,13 @@ async def create_asset(asset_data: AssetCreate, manager: UsdAMS = Depends(get_us
 
 
 @router.post(
-    "/assets/{asset_id}/departments/{department_id}/publish",
+    "/assets/{asset_id}/departments/{department_name}/publish",
     response_model=VersionResponse,
     status_code=status.HTTP_201_CREATED,
 )
 async def publish_usd_version(
     asset_id: int,
-    department_id: int,
+    department_name: str,
     author: str = Form(...),
     comment: str = Form(""),
     file: UploadFile = File(...),
@@ -93,7 +93,7 @@ async def publish_usd_version(
 
     # 2. Fetch Asset & Department content
     asset = await manager.get_asset(asset_id)
-    department = await manager.get_department(department_id)
+    department = await manager.get_or_create_department(department_name, asset_id)
 
     # 2. Save file in cache
     temp_local_path = settings.WORKSPACE_CACHE / f"upload_{asset.name}_{file.filename}"
@@ -118,11 +118,11 @@ async def publish_usd_version(
 
 
 @router.put(
-    "/assets/{asset_id}/departments/{department_id}/versions/{version_number}/review"
+    "/assets/{asset_id}/departments/{department_name}/versions/{version_number}/review"
 )
 async def update_version_review(
     asset_id: int,
-    department_id: int,
+    department_name: str,
     version_number: int,
     reviewer: str = Form(""),
     review_comment: str = Form(""),
@@ -130,7 +130,7 @@ async def update_version_review(
     manager: UsdAMS = Depends(get_usd_ams),
 ):
     asset = await manager.get_asset(asset_id)
-    department = await manager.get_department(department_id)
+    department = await manager.get_department(department_name, asset_id)
 
     updated_version = await manager.add_review_to_version(
         asset, department, version_number, review_status, reviewer, review_comment

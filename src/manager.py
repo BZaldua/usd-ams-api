@@ -29,9 +29,10 @@ class UsdAMS:
         self.storage = storage_client
         self.repo = AssetRepository(session)
 
-    async def list_departments(self) -> List[Department]:
+    async def list_departments(self) -> List[str]:
         """Get list of all Departments"""
-        return await self.repo.get_all_departments()
+        departments = await self.repo.get_all_departments()
+        return [d.name for d in departments]
 
     async def list_assets(self) -> List[Asset]:
         """Get list of all Assets"""
@@ -49,12 +50,21 @@ class UsdAMS:
 
         return await self.repo.get_versions_by_asset_id(asset_id)
 
-    async def get_department(self, department_id: int) -> Department:
+    async def get_department(self, department_name: str, asset_id: int) -> Department:
         """Get a specific Department info"""
-        department = await self.repo.get_department_by_id(department_id)
+        department = await self.repo.get_department(department_name, asset_id)
         if not department:
             raise DepartmentNotFoundError()
         return department
+
+    async def get_or_create_department(
+        self, department_name: str, asset_id: int
+    ) -> Department:
+        try:
+            return await self.get_department(department_name, asset_id)
+        except DepartmentNotFoundError:
+            department = await self.repo.add_department(department_name, asset_id)
+            return department
 
     async def get_asset(self, asset_id: int) -> Asset:
         """Get Asset data"""
@@ -65,16 +75,11 @@ class UsdAMS:
 
     async def save_asset(self, name: str, asset_type: str) -> Asset:
         """Save a new unique Asset or return the existing matching asset record."""
-
         existing = await self.repo.get_asset_by_name(name)
         if existing:
             return existing
 
-        new_asset = Asset(name=name, asset_type=asset_type)
-        self.session.add(new_asset)
-        await self.session.commit()
-        await self.session.refresh(new_asset)
-        return new_asset
+        return await self.repo.add_asset(name, asset_type)
 
     async def publish_version(
         self,
@@ -177,8 +182,8 @@ class UsdAMS:
         exists_master = await self.repo.exists_asset_with_departments(
             asset.id, required_deps
         )
-        # if not exists_master:
-        #     raise MasterFileNotFoundError()
+        if not exists_master:
+            raise MasterFileNotFoundError()
 
         master_key = f"{asset.name}.usda"
         dest_path = Path(download_dir) / master_key
