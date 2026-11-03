@@ -29,9 +29,9 @@ class UsdAMS:
         self.storage = storage_client
         self.repo = AssetRepository(session)
 
-    async def list_departments(self) -> List[str]:
+    async def list_departments(self, asset_id: int) -> List[str]:
         """Get list of all Departments"""
-        departments = await self.repo.get_all_departments()
+        departments = await self.repo.get_all_departments(asset_id)
         return [d.name for d in departments]
 
     async def list_assets(self) -> List[Asset]:
@@ -42,13 +42,13 @@ class UsdAMS:
         """Get list of types of Assets"""
         return await self.repo.get_asset_types()
 
-    async def get_versions_for_asset(self, asset_id: int) -> List[Version]:
-        """Get list of Versions of an Asset by ID"""
-        asset = await self.repo.get_asset_by_id(asset_id)
-        if not asset:
-            raise AssetNotFoundError(asset_id)
-
-        return await self.repo.get_versions_by_asset_id(asset_id)
+    async def get_versions_for_asset_and_department(
+        self, asset: Asset, department: Department
+    ) -> List[Version]:
+        """Get a list of Versions of a specific Department - Asset"""
+        return await self.repo.get_versions_by_asset_id_and_department_id(
+            asset.id, department.id
+        )
 
     async def get_department(self, department_name: str, asset_id: int) -> Department:
         """Get a specific Department info"""
@@ -147,7 +147,7 @@ class UsdAMS:
         review_comment: str = None,
     ) -> Version:
         version: Version = (
-            await self.repo.get_version_by_asset_id_department_id_and_version_number(
+            await self.repo.get_version_by_asset_id_department_name_and_version_number(
                 asset.id, department.id, version_number
             )
         )

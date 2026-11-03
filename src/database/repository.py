@@ -13,9 +13,9 @@ class AssetRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get_all_departments(self) -> List[Department]:
+    async def get_all_departments(self, asset_id: int) -> List[Department]:
         """Fetch all Departments"""
-        query = select(Department)
+        query = select(Department).where(Department.asset_id == asset_id)
         result = await self.session.execute(query)
         return result.scalars().all()
 
@@ -65,29 +65,27 @@ class AssetRepository:
         await self.session.refresh(asset)
         return asset
 
-    async def get_versions_by_asset_id(self, asset_id: int) -> List[Version]:
+    async def get_versions_by_asset_id_and_department_id(
+        self, asset_id: int, department_id: int
+    ) -> List[Version]:
         """Get all versions of a specific asset through Departments"""
         query = (
             select(Version)
             .options(selectinload(Version.review))
-            .join(Department, Version.department_id == Department.id)
-            .where(Department.asset_id == asset_id)
-            # .options(selectinload(Version.department))
+            .where(Department.asset_id == asset_id, Department.id == department_id)
         )
         result = await self.session.execute(query)
         return result.scalars().all()
 
     async def get_version_by_asset_id_department_name_and_version_number(
-        self, asset_id: int, department_name: str, version_number: int
+        self, asset_id: int, department_id: int, version_number: int
     ) -> Optional[Version]:
         """Retrieve the single most recent version using native DB ordering (LIMIT 1)."""
         query = (
             select(Version)
-            .join(Version.department)
-            .join(Department.asset)
-            .filter(
+            .where(
                 Asset.id == asset_id,
-                Department.name == department_name,
+                Department.id == department_id,
                 Version.version_number == version_number,
             )
             .order_by(Version.version_number.desc())
@@ -102,7 +100,7 @@ class AssetRepository:
             select(Version).options(joinedload(Version.review)).filter_by(id=version_id)
         )
         result = await self.session.execute(query)
-        return result.scalars().first()
+        return result.scalar_one_or_none()
 
     async def get_latest_version(
         self, asset_id: int, department_id: id

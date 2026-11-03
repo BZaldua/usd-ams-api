@@ -23,15 +23,6 @@ router = APIRouter(prefix="/api/v1", tags=["AMS - API"])
 
 
 @router.get(
-    "/departments", response_model=DepartmentsResponse, status_code=status.HTTP_200_OK
-)
-async def get_all_departments(manager: UsdAMS = Depends(get_usd_ams)):
-    """Return a list of all Departments"""
-    departments = await manager.list_departments()
-    return {"departments": departments}
-
-
-@router.get(
     "/assets", response_model=AssetsListResponse, status_code=status.HTTP_200_OK
 )
 async def get_all_assets(manager: UsdAMS = Depends(get_usd_ams)):
@@ -52,13 +43,31 @@ async def get_all_asset_types(manager: UsdAMS = Depends(get_usd_ams)):
 
 
 @router.get(
-    "/asset/{asset_id}/versions",
+    "/asset/{asset_id}/departments",
+    response_model=DepartmentsResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_all_departments(asset_id: int, manager: UsdAMS = Depends(get_usd_ams)):
+    """Return a list of all Departments"""
+    departments = await manager.list_departments(asset_id)
+    return {"departments": departments}
+
+
+@router.get(
+    "/asset/{asset_id}/departments/{department_name}/versions",
     response_model=VersionsListResponse,
     status_code=status.HTTP_200_OK,
 )
-async def get_asset_versions(asset_id: int, manager: UsdAMS = Depends(get_usd_ams)):
-    """Return a specific Asset Version"""
-    asset_versions = await manager.get_versions_for_asset(asset_id)
+async def get_asset_versions(
+    asset_id: int, department_name: str, manager: UsdAMS = Depends(get_usd_ams)
+):
+    """Return list of versions of Asset - Department"""
+    asset = await manager.get_asset(asset_id)
+    department = await manager.get_department(department_name, asset_id)
+
+    asset_versions = await manager.get_versions_for_asset_and_department(
+        asset, department
+    )
     return {"versions": asset_versions}
 
 
