@@ -7,7 +7,10 @@ from src.database.models import Asset, Department, Review, Version
 from src.database.repository import AssetRepository
 from src.exceptions import (
     AssetNotFoundError,
+    DepartmentNotFoundError,
+    MasterFileNotFoundError,
     ReviewStatusChangeNotAllowedError,
+    StorageFileNotFoundError,
     UsdValidationError,
     VersionsNotFoundError,
 )
@@ -26,34 +29,62 @@ class UsdAMS:
         self.storage = storage_client
         self.repo = AssetRepository(session)
 
+    async def list_departments(self, asset_id: int) -> List[str]:
+        """Get list of all Departments"""
+        departments = await self.repo.get_all_departments(asset_id)
+        return [d.name for d in departments]
+
+    async def list_assets(self) -> List[Asset]:
+        """Get list of all Assets"""
+        return await self.repo.get_all_assets()
+
+    async def list_asset_types(self) -> List[str]:
+        """Get list of types of Assets"""
+        return await self.repo.get_asset_types()
+
+    async def get_versions_for_asset_and_department(
+        self, asset: Asset, department: Department
+    ) -> List[Version]:
+        """Get a list of Versions of a specific Department - Asset"""
+        return await self.repo.get_versions_by_asset_id_and_department_id(
+            asset.id, department.id
+        )
+
+    async def get_department(self, department_name: str, asset_id: int) -> Department:
+        """Get a specific Department info"""
+        department = await self.repo.get_department(department_name, asset_id)
+        if not department:
+            raise DepartmentNotFoundError()
+        return department
+
+    async def get_or_create_department(
+        self, department_name: str, asset_id: int
+    ) -> Department:
+        try:
+            return await self.get_department(department_name, asset_id)
+        except DepartmentNotFoundError:
+            department = await self.repo.add_department(department_name, asset_id)
+            return department
+
+    async def get_asset(self, asset_id: int) -> Asset:
+        """Get Asset data"""
+        asset = await self.repo.get_asset_by_id(asset_id)
+        if not asset:
+            raise AssetNotFoundError(asset_id)
+        return asset
+
     async def save_asset(self, name: str, asset_type: str) -> Asset:
         """Save a new unique Asset or return the existing matching asset record."""
-
-        existing = await self.repo.get_by_name(name)
+        existing = await self.repo.get_asset_by_name(name)
         if existing:
             return existing
 
-        new_asset = Asset(name=name, asset_type=asset_type)
-        self.session.add(new_asset)
-        await self.session.commit()
-        await self.session.refresh(new_asset)
-        return new_asset
-
-    async def get_asset(self, name: str) -> Asset:
-        """Get Asset metadata record by its name."""
-        asset = await self.repo.get_by_name(name)
-        if not asset:
-            raise AssetNotFoundError(name)
-        return asset
-
-    async def get_all_assets(self) -> List[Asset]:
-        """Get the full list of available Assets with preloaded dependencies."""
-        return await self.repo.get_all_with_relations()
+        return await self.repo.add_asset(name, asset_type)
 
     async def publish_version(
         self,
-        asset_name: str,
-        department_name: str,
+        asset: Asset,
+        department: Department,
         local_usd_path: str,
         author: str,
         comment: str = "",
@@ -67,27 +98,15 @@ class UsdAMS:
         5. Upload file contents to Cloud Storage.
         6. Commit structured schema values to operational databases.
         """
-        sanity_errors = UsdCore.sanity_check(local_usd_path)
-        if sanity_errors:
-            raise UsdValidationError(sanity_errors)
-
-        usd_meta = UsdCore.extract_metadata(local_usd_path)
-        ext = usd_meta["usd_format"]
-
         try:
-            asset = await self.repo.get_by_name(asset_name)
-            if not asset:
-                raise AssetNotFoundError(asset_name)
+            sanity_errors = UsdCore.sanity_check(local_usd_path)
+            if sanity_errors:
+                raise UsdValidationError(sanity_errors)
 
-            department = await self.repo.get_department(asset.id, department_name)
-            if not department:
-                department = Department(asset_id=asset.id, name=department_name)
-                self.session.add(department)
-                await self.session.flush()
+            usd_meta = UsdCore.extract_metadata(local_usd_path)
+            ext = usd_meta["usd_format"]
 
-            latest_version = await self.repo.get_latest_version(
-                asset_name, department_name
-            )
+            latest_version = await self.repo.get_latest_version(asset.id, department.id)
             next_version_num = (
                 (latest_version.version_number + 1) if latest_version else 1
             )
@@ -118,44 +137,26 @@ class UsdAMS:
             await self.session.rollback()
             raise
 
-    async def get_latest_version_path(
-        self, asset_name: str, department_name: str, download_dir: str
-    ) -> str:
-        """Resolve database references and download the latest asset version locally."""
-        asset = await self.repo.get_by_name(asset_name)
-        if not asset:
-            raise AssetNotFoundError(asset_name)
-
-        latest = await self.repo.get_latest_version(asset_name, department_name)
-        if not latest:
-            raise VersionsNotFoundError(asset_name, department_name)
-
-        version_str = f"v{latest.version_number:03d}"
-        dest_path = (
-            Path(download_dir)
-            / f"{asset_name}_{department_name}_{version_str}.{latest.usd_format}"
-        )
-
-        self.storage.download_file(latest.storage_key, str(dest_path))
-        return str(dest_path)
-
-    async def add_review_to_latest(
+    async def add_review_to_version(
         self,
-        asset_name: str,
-        department_name: str,
+        asset: Asset,
+        department: Department,
+        version_number: int,
         status: str,
         reviewer: str = None,
         review_comment: str = None,
     ) -> Version:
-        version: Version = await self.repo.get_latest_version(
-            asset_name, department_name
+        version: Version = (
+            await self.repo.get_version_by_asset_id_department_name_and_version_number(
+                asset.id, department.id, version_number
+            )
         )
         if not version:
-            raise VersionsNotFoundError(asset_name, department_name)
+            raise VersionsNotFoundError(asset.name, department.name)
 
         await self.session.refresh(version, ["review"])
 
-        if not self.can_review_change_status(version.review.status, status):
+        if not self._can_review_change_status(version.review.status, status):
             raise ReviewStatusChangeNotAllowedError(version.review.status, status)
 
         version.review.status = status
@@ -167,9 +168,28 @@ class UsdAMS:
 
         return version
 
-    def can_review_change_status(self, old_status, new_status) -> bool:
+    def _can_review_change_status(self, old_status, new_status) -> bool:
         allowed_transitions = {
             "Pending": {"In progress"},
             "In progress": {"Approved", "Rejected"},
         }
         return new_status in allowed_transitions.get(old_status, set())
+
+    async def resolve_asset(self, asset: Asset, download_dir: str) -> str:
+        """Resolve database references and download the latest asset version locally."""
+
+        required_deps = ["model", "rig"]
+        exists_master = await self.repo.exists_asset_with_departments(
+            asset.id, required_deps
+        )
+        if not exists_master:
+            raise MasterFileNotFoundError()
+
+        master_key = f"{asset.name}.usda"
+        dest_path = Path(download_dir) / master_key
+
+        try:
+            self.storage.download_file(master_key, str(dest_path))
+            return str(dest_path)
+        except FileNotFoundError:
+            raise StorageFileNotFoundError(master_key)
