@@ -16,7 +16,7 @@ class Settings:
     WORKSPACE_CACHE: Path = Path(os.getenv("CACHE_DIR", "./.ams-cache"))
 
     # Cache
-    REDIS_HOST: str = os.getenv("REDIS_URL", "localhost:6379")
+    REDIS_HOST: str = os.getenv("REDIS_HOST", "localhost:6379")
     WORKER_DB: str = os.getenv("WORKER_DB", "0")
     
     redis_base = REDIS_HOST if REDIS_HOST.startswith("redis://") else f"redis://{REDIS_HOST}"
