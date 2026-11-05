@@ -1,20 +1,34 @@
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from config.settings import settings
 
 
 class DatabaseManager:
     def __init__(self):
-        self.engine = create_async_engine(
-            settings.DB_URL, connect_args=getattr(settings, "DB_CONNECT_ARGS", {})
-        )
-        self.session = async_sessionmaker(
-            autocommit=False, autoflush=False, bind=self.engine, expire_on_commit=False
-        )
+        self._engine = None
+        self._session_factory = None
 
-    def get_session(self) -> Session:
-        return self.session()
+    def _init_components(self) -> None:
+        if self._engine is None:
+            if not settings.DB_URL:
+                raise ValueError(
+                    "DATABASE_URL (settings.DB_URL) is None or not set. "
+                    "Make sure your environment variables or .env file are loaded in this process."
+                )
+
+            self._engine = create_async_engine(
+                settings.DB_URL, connect_args=getattr(settings, "DB_CONNECT_ARGS", {})
+            )
+            self._session_factory = async_sessionmaker(
+                autocommit=False,
+                autoflush=False,
+                bind=self._engine,
+                expire_on_commit=False,
+            )
+
+    def get_session(self) -> AsyncSession:
+        self._init_components()
+        return self._session_factory()
 
 
 db_manager = DatabaseManager()
