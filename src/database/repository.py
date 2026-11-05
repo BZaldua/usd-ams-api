@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -129,3 +129,30 @@ class AssetRepository:
         result = await self.session.execute(query)
         count = result.scalar()
         return count >= len(requiered_departments)
+
+    async def get_latest_components_by_asset(self, asset_id: int) -> Dict[str, str]:
+        """Retrieves the storage_key of the highest version_number for each department within a specific asset."""
+        subquery = (
+            select(
+                Version.department_id,
+                func.max(Version.version_number).label("max_version"),
+            )
+            .join(Department)
+            .where(Department.asset_id == asset_id)
+            .group_by(Version.department_id)
+            .subquery()
+        )
+
+        query = (
+            select(Department.name, Version.storage_key)
+            .join(Department, Department.id == Version.department_id)
+            .join(
+                subquery,
+                (Version.department_id == subquery.c.department_id)
+                & (Version.version_number == subquery.c.max_version),
+            )
+        )
+
+        result = await self.session.execute(query)
+        rows = result.all()
+        return {row.name: row.storage_key for row in rows}
