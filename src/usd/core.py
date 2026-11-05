@@ -51,3 +51,17 @@ class UsdCore:
         validators = registry.GetOrLoadAllValidators()
         ctx = UsdValidation.ValidationContext(validators)
         return ctx.Validate(stage)
+
+    @staticmethod
+    def create_master(asset_name: str, components: dict) -> str:
+        """Create a master USD file combining N components"""
+        master_usd_path = f"/tmp/{asset_name}.usda"
+
+        stage = Usd.Stage.CreateNew(master_usd_path)
+        root_layer = stage.GetRootLayer()
+
+        for _, file_path in components.items():
+            root_layer.subLayerPaths.insert(0, file_path)
+
+        root_layer.Save()
+        return master_usd_path
