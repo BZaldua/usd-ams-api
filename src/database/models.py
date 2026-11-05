@@ -33,7 +33,9 @@ class Department(Base):
     __tablename__ = "departments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    asset_id: Mapped[int] = mapped_column(ForeignKey("assets.id"), nullable=False)
+    asset_id: Mapped[int] = mapped_column(
+        ForeignKey("assets.id"), nullable=False, index=True
+    )
 
     # Standard names: 'model', 'lookdev', 'rig', 'groom'
     name: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -70,7 +72,7 @@ class Version(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     department_id: Mapped[int] = mapped_column(
-        ForeignKey("departments.id"), nullable=False
+        ForeignKey("departments.id"), nullable=False, index=True
     )
     version_number: Mapped[int] = mapped_column(
         Integer, nullable=False
