@@ -1,8 +1,10 @@
+import os
 from pathlib import Path
 from typing import List
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.settings import settings
 from src.database.models import Asset, Department, Review, Version
 from src.database.repository import AssetRepository
 from src.exceptions import (
@@ -16,6 +18,7 @@ from src.exceptions import (
 )
 from src.storage.storage import StorageClientProtocol
 from src.usd.core import UsdCore
+from src.worker.worker import worker_app
 
 
 class UsdAMS:
@@ -132,7 +135,13 @@ class UsdAMS:
             self.session.add(version_entry)
             await self.session.commit()
 
-            return await self.repo.get_version_with_review(version_entry.id)
+            version_with_review = await self.repo.get_version_with_review(
+                version_entry.id
+            )
+
+            worker_app.send_task("tasks.build_master", args=[asset.id])
+
+            return version_with_review
         except Exception:
             await self.session.rollback()
             raise
@@ -178,9 +187,8 @@ class UsdAMS:
     async def resolve_asset(self, asset: Asset, download_dir: str) -> str:
         """Resolve database references and download the latest asset version locally."""
 
-        required_deps = ["model", "rig"]
         exists_master = await self.repo.exists_asset_with_departments(
-            asset.id, required_deps
+            asset.id, settings.MASTER_DEPENDENCIES
         )
         if not exists_master:
             raise MasterFileNotFoundError()
@@ -193,3 +201,23 @@ class UsdAMS:
             return str(dest_path)
         except FileNotFoundError:
             raise StorageFileNotFoundError(master_key)
+
+    async def build_master_usd(self, asset_id: int) -> str | None:
+        dependencies_exist = await self.repo.exists_asset_with_departments(
+            asset_id, settings.MASTER_DEPENDENCIES
+        )
+        if not dependencies_exist:
+            return None
+
+        asset = await self.repo.get_asset_by_id(asset_id)
+
+        latest_versions_routes = await self.repo.get_latest_components_by_asset(
+            asset_id
+        )
+        master_path = UsdCore.create_master(asset.name, latest_versions_routes)
+        if not master_path:
+            return None
+
+        object_storage_path = f"/assets/{asset.name}/{os.path.basename(master_path)}"
+        self.storage.upload_file(master_path, object_storage_path)
+        os.remove(master_path)
