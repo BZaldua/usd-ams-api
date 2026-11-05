@@ -24,6 +24,9 @@ class Settings:
     CELERY_BROKER_URL: str = f"{redis_base}/{WORKER_DB}"
     CELERY_IMPORTS: tuple = ("src.worker.tasks",)
 
+    # Master build dependencies
+    MASTER_DEPENDENCIES: list[str] = os.getenv("MASTER_DEPENDENCIES", ["model", "rig"])
+
 
 settings = Settings()
 settings.WORKSPACE_CACHE.mkdir(parents=True, exist_ok=True)
