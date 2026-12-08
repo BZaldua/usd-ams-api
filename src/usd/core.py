@@ -1,6 +1,7 @@
 import hashlib
 import math
 import os
+import posixpath
 import re
 from typing import Any
 
@@ -12,7 +13,11 @@ _WINDOWS_ABS_PATH_RE = re.compile(r"^[a-zA-Z]:[\\/]")
 
 
 def _is_local_absolute_path(asset_path: str) -> bool:
-    return os.path.isabs(asset_path) or bool(_WINDOWS_ABS_PATH_RE.match(asset_path))
+    return (
+        os.path.isabs(asset_path)
+        or posixpath.isabs(asset_path)
+        or bool(_WINDOWS_ABS_PATH_RE.match(asset_path))
+    )
 
 
 class UsdCore:
