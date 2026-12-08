@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,11 +14,16 @@ async def get_db_session():
         yield session
 
 
+@lru_cache(maxsize=1)
+def get_storage_client() -> ObjectStorageClient:
+    """Return a cached singleton ObjectStorageClient to avoid per-request boto3 init."""
+    return ObjectStorageClient()
+
+
 def create_usd_ams(session: AsyncSession) -> UsdAMS:
-    storage_client = ObjectStorageClient()
-    return UsdAMS(session, storage_client)
+    return UsdAMS(session, get_storage_client())
 
 
 async def get_usd_ams(session: AsyncSession = Depends(get_db_session)) -> UsdAMS:
-    """Provides a fresh request-scoped UsdAMS instance without local context wrappers."""
+    """Provides a request-scoped UsdAMS instance sharing the cached storage client."""
     return create_usd_ams(session)

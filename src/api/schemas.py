@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DepartmentsResponse(BaseModel):
@@ -9,19 +9,29 @@ class DepartmentsResponse(BaseModel):
 
 
 class AssetCreate(BaseModel):
-    name: str = Field(..., min_length=3, max_length=64, example="char_hero_knight")
-    asset_type: str = Field(..., min_length=2, max_length=32, example="character")
+    name: str = Field(
+        ...,
+        min_length=3,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9_]+$",
+        json_schema_extra={"examples": ["char_hero_knight"]},
+    )
+    asset_type: str = Field(
+        ...,
+        min_length=2,
+        max_length=32,
+        pattern=r"^[a-zA-Z0-9_-]+$",
+        json_schema_extra={"examples": ["character"]},
+    )
 
 
 class AssetResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     name: str
     asset_type: str
-    media: Optional[str] = None
     created_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 class AssetsListResponse(BaseModel):
@@ -33,23 +43,27 @@ class AssetTypesListResponse(BaseModel):
 
 
 class ReviewResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     status: str
     reviewer: Optional[str] = None
     comment: Optional[str] = None
 
 
 class VersionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
     version_number: int
     storage_key: str
     usd_format: str
+    up_axis: str
     author: str
     comment: Optional[str] = None
     review: ReviewResponse
     created_at: datetime
 
-    class Config:
-        from_attributes = True
-
 
 class VersionsListResponse(BaseModel):
     versions: List[VersionResponse]
+

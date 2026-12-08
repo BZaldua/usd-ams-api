@@ -9,9 +9,14 @@ class ObjectStorageClient(StorageClientProtocol):
     """Boto3/S3 implementation that satisfies StorageClientProtocol."""
 
     def __init__(self) -> None:
+        scheme = "https" if settings.STORAGE_SECURE else "http"
+        endpoint = settings.STORAGE_ENDPOINT
+        if not endpoint.startswith(("http://", "https://")):
+            endpoint = f"{scheme}://{endpoint}"
+
         self.storage = boto3.client(
             "s3",
-            endpoint_url=settings.STORAGE_ENDPOINT,
+            endpoint_url=endpoint,
             aws_access_key_id=settings.STORAGE_ACCESS_KEY,
             aws_secret_access_key=settings.STORAGE_SECRET_KEY,
             use_ssl=settings.STORAGE_SECURE,
@@ -22,19 +27,50 @@ class ObjectStorageClient(StorageClientProtocol):
     def _ensure_bucket_exists(self) -> None:
         try:
             self.storage.head_bucket(Bucket=self.bucket)
-        except ClientError:
-            self.storage.create_bucket(Bucket=self.bucket)
+        except ClientError as exc:
+            error_code = exc.response.get("Error", {}).get("Code")
+            if error_code in ("404", "NoSuchBucket"):
+                self.storage.create_bucket(Bucket=self.bucket)
+            else:
+                raise
 
     def upload_file(self, local_path: str, storage_key: str) -> None:
         """Upload USD file to Object Storage."""
         try:
             self.storage.upload_file(local_path, self.bucket, storage_key)
-        except ClientError as e:
-            raise IOError(f"Critical error uploading file to Storage: {e}")
+        except ClientError as exc:
+            raise IOError(f"Critical error uploading file to Storage: {exc}") from exc
 
     def download_file(self, storage_key: str, dest_path: str) -> None:
         """Download requested version of a USD file."""
         try:
             self.storage.download_file(self.bucket, storage_key, dest_path)
-        except ClientError as e:
-            raise FileNotFoundError(f"Asset with key {storage_key} does not exist: {e}")
+        except ClientError as exc:
+            error_code = exc.response.get("Error", {}).get("Code")
+            if error_code in ("404", "NoSuchKey"):
+                raise FileNotFoundError(
+                    f"Asset with key {storage_key} does not exist: {exc}"
+                ) from exc
+            raise IOError(
+                f"Critical error downloading file '{storage_key}' from Storage: {exc}"
+            ) from exc
+
+    def delete_file(self, storage_key: str) -> None:
+        """Delete an object from Storage (used to compensate failed DB transactions)."""
+        try:
+            self.storage.delete_object(Bucket=self.bucket, Key=storage_key)
+        except ClientError as exc:
+            raise IOError(
+                f"Critical error deleting file '{storage_key}' from Storage: {exc}"
+            ) from exc
+
+    def file_exists(self, storage_key: str) -> bool:
+        """Return True if the given storage_key exists in the bucket."""
+        try:
+            self.storage.head_object(Bucket=self.bucket, Key=storage_key)
+            return True
+        except ClientError as exc:
+            error_code = exc.response.get("Error", {}).get("Code")
+            if error_code in ("404", "NoSuchKey"):
+                return False
+            raise

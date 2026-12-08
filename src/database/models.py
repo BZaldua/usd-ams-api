@@ -34,7 +34,7 @@ class Department(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     asset_id: Mapped[int] = mapped_column(
-        ForeignKey("assets.id"), nullable=False, index=True
+        ForeignKey("assets.id", ondelete="CASCADE"), nullable=False, index=True
     )
 
     # Standard names: 'model', 'lookdev', 'rig', 'groom'
@@ -54,7 +54,7 @@ class Review(Base):
     __tablename__ = "reviews"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    status: Mapped[str] = mapped_column(String(15), default="Pending", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="Pending", nullable=False)
     reviewer: Mapped[str] = mapped_column(String(64), nullable=True)
     comment: Mapped[str] = mapped_column(String(256), nullable=True)
 
@@ -62,27 +62,27 @@ class Review(Base):
         ForeignKey("versions.id", ondelete="CASCADE"), nullable=False, unique=True
     )
 
-    versions: Mapped["Version"] = relationship("Version", back_populates="review")
+    version: Mapped["Version"] = relationship("Version", back_populates="review")
 
 
 class Version(Base):
-    """USD inmutable version."""
+    """USD immutable version."""
 
     __tablename__ = "versions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     department_id: Mapped[int] = mapped_column(
-        ForeignKey("departments.id"), nullable=False, index=True
+        ForeignKey("departments.id", ondelete="CASCADE"), nullable=False, index=True
     )
     version_number: Mapped[int] = mapped_column(
         Integer, nullable=False
     )  # v001, v002...
 
-    # S3 Object Storage Key Path (e.g.: assets/hero_character/hero_character_model_v001.usdc)
+    # S3 Object Storage Key Path (e.g.: assets/hero_character/model/hero_character_model_v001.usdc)
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
 
     # USD Technical Metadata
-    usd_format: Mapped[str] = mapped_column(String(8), nullable=False)  # usda, usdc
+    usd_format: Mapped[str] = mapped_column(String(8), nullable=False)  # usda, usdc, usd
     up_axis: Mapped[str] = mapped_column(String(2), default="Y")
     author: Mapped[str] = mapped_column(String(64), nullable=False)
     comment: Mapped[str] = mapped_column(String(256), nullable=True)
@@ -95,7 +95,7 @@ class Version(Base):
     )
 
     review: Mapped["Review"] = relationship(
-        "Review", back_populates="versions", uselist=False, cascade="all, delete-orphan"
+        "Review", back_populates="version", uselist=False, cascade="all, delete-orphan"
     )
 
     __table_args__ = (

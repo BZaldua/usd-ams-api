@@ -1,32 +1,58 @@
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _parse_csv_env(env_var: str, default: list[str]) -> list[str]:
+    raw_value = os.getenv(env_var)
+    if not raw_value:
+        return list(default)
+    return [item.strip() for item in raw_value.split(",") if item.strip()]
+
+
 class Settings:
     # Database
-    DB_URL: str = os.getenv("DB_URL")
+    DB_URL: str | None = os.getenv("DB_URL")
 
     # Object Storage Config
     STORAGE_ENDPOINT: str = os.getenv("OBJECT_STORAGE_ENDPOINT", "localhost:9000")
-    STORAGE_ACCESS_KEY: str = os.getenv("OBJECT_STORAGE_ACCESS_KEY")
-    STORAGE_SECRET_KEY: str = os.getenv("OBJECT_STORAGE_SECRET_KEY")
-    STORAGE_SECURE: bool = os.getenv("OBJECT_STORAGE_SECURE", "False").lower() in ("true", "1")
+    STORAGE_ACCESS_KEY: str | None = os.getenv("OBJECT_STORAGE_ACCESS_KEY")
+    STORAGE_SECRET_KEY: str | None = os.getenv("OBJECT_STORAGE_SECRET_KEY")
+    STORAGE_SECURE: bool = os.getenv("OBJECT_STORAGE_SECURE", "False").lower() in (
+        "true",
+        "1",
+    )
     STORAGE_BUCKET_NAME: str = os.getenv("OBJECT_STORAGE_BUCKET_NAME", "ams")
 
     # Local Cache Workspace
     WORKSPACE_CACHE: Path = Path(os.getenv("CACHE_DIR", "./.ams-cache"))
+    MAX_UPLOAD_BYTES: int = int(os.getenv("MAX_UPLOAD_BYTES", str(500 * 1024 * 1024)))
 
-    # Cache
+    # CORS
+    CORS_ORIGINS: list[str] = _parse_csv_env("CORS_ORIGINS", ["http://localhost:3000"])
+
+    # Cache & Worker
     REDIS_HOST: str = os.getenv("REDIS_HOST", "localhost:6379")
     WORKER_DB: str = os.getenv("WORKER_DB", "0")
-    
-    redis_base = REDIS_HOST if REDIS_HOST.startswith("redis://") else f"redis://{REDIS_HOST}"
-    
-    CELERY_BROKER_URL: str = f"{redis_base}/{WORKER_DB}"
-    CELERY_IMPORTS: tuple = ("src.worker.tasks",)
+    CELERY_BROKER_URL: str = (
+        f"{REDIS_HOST if REDIS_HOST.startswith('redis://') else f'redis://{REDIS_HOST}'}/{WORKER_DB}"
+    )
+    CELERY_IMPORTS: tuple[str, ...] = ("src.worker.tasks",)
 
-    # Master build dependencies
-    MASTER_DEPENDENCIES: list[str] = os.getenv("MASTER_DEPENDENCIES", ["model", "rig"])
+    # Master build dependencies & OpenUSD LIVRPS strength order (strongest first)
+    MASTER_DEPENDENCIES: list[str] = _parse_csv_env(
+        "MASTER_DEPENDENCIES", ["model", "rig"]
+    )
+    LAYER_STRENGTH_ORDER: list[str] = _parse_csv_env(
+        "LAYER_STRENGTH_ORDER", ["anim", "cfx", "rig", "lookdev", "model"]
+    )
+
+    def ensure_workspace_cache(self) -> Path:
+        self.WORKSPACE_CACHE.mkdir(parents=True, exist_ok=True)
+        return self.WORKSPACE_CACHE
 
 
 settings = Settings()
-settings.WORKSPACE_CACHE.mkdir(parents=True, exist_ok=True)

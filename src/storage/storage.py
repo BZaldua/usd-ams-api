@@ -11,3 +11,11 @@ class StorageClientProtocol(Protocol):
     def download_file(self, storage_key: str, dest_path: str) -> None:
         """Download a remote file from storage to a local path."""
         ...
+
+    def delete_file(self, storage_key: str) -> None:
+        """Delete a file from remote storage (used for rollback compensation)."""
+        ...
+
+    def file_exists(self, storage_key: str) -> bool:
+        """Check whether an object exists in remote storage."""
+        ...
