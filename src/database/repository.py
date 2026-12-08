@@ -2,9 +2,9 @@ from typing import Dict, List, Optional
 
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import selectinload
 
-from .models import Asset, Department, Review, Version
+from .models import Asset, AssetDependency, Department, MasterAssembly, Version
 
 
 class AssetRepository:
@@ -15,7 +15,11 @@ class AssetRepository:
 
     async def get_all_departments(self, asset_id: int) -> List[Department]:
         """Fetch all Departments for a given asset."""
-        query = select(Department).where(Department.asset_id == asset_id).order_by(Department.name.asc())
+        query = (
+            select(Department)
+            .where(Department.asset_id == asset_id)
+            .order_by(Department.name.asc())
+        )
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
@@ -77,7 +81,7 @@ class AssetRepository:
         query = (
             select(Version)
             .join(Version.department)
-            .options(selectinload(Version.review))
+            .options(selectinload(Version.reviews), selectinload(Version.dependencies))
             .where(
                 Department.asset_id == asset_id,
                 Version.department_id == department_id,
@@ -94,7 +98,7 @@ class AssetRepository:
         query = (
             select(Version)
             .join(Version.department)
-            .options(joinedload(Version.review))
+            .options(selectinload(Version.reviews), selectinload(Version.dependencies))
             .where(
                 Department.asset_id == asset_id,
                 Version.department_id == department_id,
@@ -105,9 +109,11 @@ class AssetRepository:
         return result.scalar_one_or_none()
 
     async def get_version_with_review(self, version_id: int) -> Optional[Version]:
-        """Fetch a specific Version eagerly loading its associated Review record."""
+        """Fetch a specific Version eagerly loading its Reviews and Dependencies."""
         query = (
-            select(Version).options(joinedload(Version.review)).filter_by(id=version_id)
+            select(Version)
+            .options(selectinload(Version.reviews), selectinload(Version.dependencies))
+            .filter_by(id=version_id)
         )
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
@@ -140,14 +146,11 @@ class AssetRepository:
         if not unique_depts:
             return False
 
-        query = (
-            select(func.count(distinct(Department.id)))
-            .join(Version, Version.department_id == Department.id)
+        query = select(func.count(distinct(Department.id))).join(
+            Version, Version.department_id == Department.id
         )
         if approved_only:
-            query = query.join(Review, Review.version_id == Version.id).where(
-                Review.status == "Approved"
-            )
+            query = query.where(Version.review_status == "Approved")
 
         query = query.where(
             Department.asset_id == asset_id,
@@ -158,13 +161,13 @@ class AssetRepository:
         count = result.scalar() or 0
         return count == len(unique_depts)
 
-    async def get_latest_components_by_asset(
+    async def get_latest_component_versions_by_asset(
         self, asset_id: int, approved_only: bool = True
-    ) -> Dict[str, str]:
-        """Retrieve the storage_key of the highest valid version_number for each department."""
+    ) -> Dict[str, Version]:
+        """Retrieve the latest valid Version ORM objects keyed by department name."""
         filters = [Department.asset_id == asset_id]
         if approved_only:
-            filters.append(Review.status == "Approved")
+            filters.append(Version.review_status == "Approved")
 
         subquery = (
             select(
@@ -172,15 +175,15 @@ class AssetRepository:
                 func.max(Version.version_number).label("max_version"),
             )
             .join(Department, Department.id == Version.department_id)
-            .join(Review, Review.version_id == Version.id)
             .where(*filters)
             .group_by(Version.department_id)
             .subquery()
         )
 
         query = (
-            select(Department.name, Version.storage_key)
+            select(Department.name, Version)
             .join(Department, Department.id == Version.department_id)
+            .options(selectinload(Version.dependencies))
             .join(
                 subquery,
                 (Version.department_id == subquery.c.department_id)
@@ -189,5 +192,63 @@ class AssetRepository:
         )
 
         result = await self.session.execute(query)
-        rows = result.all()
-        return {row.name: row.storage_key for row in rows}
+        return {dept_name: version for dept_name, version in result.all()}
+
+    async def get_latest_components_by_asset(
+        self, asset_id: int, approved_only: bool = True
+    ) -> Dict[str, str]:
+        """Retrieve the storage_key of the highest valid version_number per department."""
+        versions_by_dept = await self.get_latest_component_versions_by_asset(
+            asset_id, approved_only=approved_only
+        )
+        return {dept: ver.storage_key for dept, ver in versions_by_dept.items()}
+
+    async def get_latest_master_assembly(
+        self, asset_id: int
+    ) -> Optional[MasterAssembly]:
+        """Fetch the most recent immutable MasterAssembly record for an asset."""
+        query = (
+            select(MasterAssembly)
+            .where(MasterAssembly.asset_id == asset_id)
+            .order_by(MasterAssembly.version_number.desc())
+            .limit(1)
+        )
+        result = await self.session.execute(query)
+        return result.scalar_one_or_none()
+
+    async def get_next_master_version_number(self, asset_id: int) -> int:
+        """Compute the next sequential master assembly version number."""
+        latest = await self.get_latest_master_assembly(asset_id)
+        return (latest.version_number + 1) if latest else 1
+
+    async def add_dependency(
+        self,
+        version_id: int,
+        relative_path: str,
+        storage_key: str,
+        checksum_sha256: str,
+        size_bytes: int,
+    ) -> AssetDependency:
+        dep = AssetDependency(
+            version_id=version_id,
+            relative_path=relative_path,
+            storage_key=storage_key,
+            checksum_sha256=checksum_sha256,
+            size_bytes=size_bytes,
+        )
+        self.session.add(dep)
+        return dep
+
+    async def get_dependencies_by_storage_keys(
+        self, storage_keys: List[str]
+    ) -> List[AssetDependency]:
+        """Fetch all AssetDependency records belonging to a list of component storage keys."""
+        if not storage_keys:
+            return []
+        query = (
+            select(AssetDependency)
+            .join(Version, Version.id == AssetDependency.version_id)
+            .where(Version.storage_key.in_(storage_keys))
+        )
+        result = await self.session.execute(query)
+        return list(result.scalars().all())

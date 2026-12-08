@@ -35,14 +35,14 @@ class ObjectStorageClient(StorageClientProtocol):
                 raise
 
     def upload_file(self, local_path: str, storage_key: str) -> None:
-        """Upload USD file to Object Storage."""
+        """Upload USD or dependency file to Object Storage."""
         try:
             self.storage.upload_file(local_path, self.bucket, storage_key)
         except ClientError as exc:
             raise IOError(f"Critical error uploading file to Storage: {exc}") from exc
 
     def download_file(self, storage_key: str, dest_path: str) -> None:
-        """Download requested version of a USD file."""
+        """Download requested version of a USD or dependency file."""
         try:
             self.storage.download_file(self.bucket, storage_key, dest_path)
         except ClientError as exc:
@@ -74,3 +74,16 @@ class ObjectStorageClient(StorageClientProtocol):
             if error_code in ("404", "NoSuchKey"):
                 return False
             raise
+
+    def generate_presigned_url(self, storage_key: str, expires_in: int = 3600) -> str:
+        """Generate a pre-signed GET URL for direct DCC / ArResolver access."""
+        try:
+            return self.storage.generate_presigned_url(
+                "get_object",
+                Params={"Bucket": self.bucket, "Key": storage_key},
+                ExpiresIn=expires_in,
+            )
+        except ClientError as exc:
+            raise IOError(
+                f"Critical error generating presigned URL for '{storage_key}': {exc}"
+            ) from exc

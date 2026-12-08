@@ -1,8 +1,10 @@
+import hashlib
+import math
 import os
 import re
 from typing import Any
 
-from pxr import Sdf, Tf, Usd, UsdGeom, UsdUtils, UsdValidation
+from pxr import Kind, Sdf, Tf, Usd, UsdGeom, UsdUtils, UsdValidation
 
 from config.settings import settings
 
@@ -14,6 +16,15 @@ def _is_local_absolute_path(asset_path: str) -> bool:
 
 
 class UsdCore:
+
+    @staticmethod
+    def compute_sha256(file_path: str) -> str:
+        """Compute SHA-256 hex digest for integrity verification and deduplication."""
+        hasher = hashlib.sha256()
+        with open(file_path, "rb") as f:
+            while chunk := f.read(65536):
+                hasher.update(chunk)
+        return hasher.hexdigest()
 
     @staticmethod
     def extract_metadata(file_path: str) -> dict[str, Any]:
@@ -32,7 +43,7 @@ class UsdCore:
             raise ValueError(f"Could not open USD Stage from '{file_path}'.")
 
         up_axis = UsdGeom.GetStageUpAxis(stage)
-        meters_per_unit = UsdGeom.GetStageMetersPerUnit(stage)
+        meters_per_unit = float(UsdGeom.GetStageMetersPerUnit(stage))
 
         return {
             "usd_format": usd_format,
@@ -63,7 +74,7 @@ class UsdCore:
 
     @staticmethod
     def sanity_check(file_path: str) -> list[Any]:
-        """Validate OpenUSD semantics and studio pipeline rules."""
+        """Validate OpenUSD semantics and studio pipeline standards."""
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"No USD file found in: {file_path}")
 
@@ -99,6 +110,37 @@ class UsdCore:
                 }
             )
 
+        if settings.STRICT_STAGE_METRICS:
+            up_axis = UsdGeom.GetStageUpAxis(stage)
+            if up_axis != settings.STUDIO_UP_AXIS:
+                blocking_errors.append(
+                    {
+                        "severity": "Error",
+                        "rule": "StudioUpAxisMismatch",
+                        "prim_path": None,
+                        "message": (
+                            f"Stage upAxis '{up_axis}' does not match studio standard "
+                            f"'{settings.STUDIO_UP_AXIS}'."
+                        ),
+                    }
+                )
+
+            meters_per_unit = float(UsdGeom.GetStageMetersPerUnit(stage))
+            if not math.isclose(
+                meters_per_unit, settings.STUDIO_METERS_PER_UNIT, rel_tol=1e-4
+            ):
+                blocking_errors.append(
+                    {
+                        "severity": "Error",
+                        "rule": "StudioMetersPerUnitMismatch",
+                        "prim_path": None,
+                        "message": (
+                            f"Stage metersPerUnit '{meters_per_unit}' does not match "
+                            f"studio standard '{settings.STUDIO_METERS_PER_UNIT}'."
+                        ),
+                    }
+                )
+
         root_layer = stage.GetRootLayer()
         for sublayer_path in root_layer.subLayerPaths:
             if _is_local_absolute_path(sublayer_path):
@@ -115,7 +157,13 @@ class UsdCore:
             if prim.HasAuthoredReferences():
                 refs = prim.GetMetadata("references")
                 if refs:
-                    for ref in refs.GetAddedOrExplicitItems():
+                    all_refs = (
+                        list(refs.explicitItems)
+                        + list(refs.prependedItems)
+                        + list(refs.appendedItems)
+                        + list(refs.addedItems)
+                    )
+                    for ref in all_refs:
                         if ref.assetPath and _is_local_absolute_path(ref.assetPath):
                             blocking_errors.append(
                                 {
@@ -128,7 +176,13 @@ class UsdCore:
             if prim.HasAuthoredPayloads():
                 payloads = prim.GetMetadata("payload")
                 if payloads:
-                    for payload in payloads.GetAddedOrExplicitItems():
+                    all_payloads = (
+                        list(payloads.explicitItems)
+                        + list(payloads.prependedItems)
+                        + list(payloads.appendedItems)
+                        + list(payloads.addedItems)
+                    )
+                    for payload in all_payloads:
                         if payload.assetPath and _is_local_absolute_path(
                             payload.assetPath
                         ):
@@ -141,6 +195,28 @@ class UsdCore:
                                 }
                             )
 
+            for attr in prim.GetAttributes():
+                type_name = attr.GetTypeName()
+                if type_name not in (
+                    Sdf.ValueTypeNames.Asset,
+                    Sdf.ValueTypeNames.AssetArray,
+                ):
+                    continue
+                val = attr.Get()
+                if val is None:
+                    continue
+                asset_paths = [val] if isinstance(val, Sdf.AssetPath) else list(val)
+                for ap in asset_paths:
+                    if ap.path and _is_local_absolute_path(ap.path):
+                        blocking_errors.append(
+                            {
+                                "severity": "Error",
+                                "rule": "RelativeAssetPathRequired",
+                                "prim_path": str(attr.GetPath()),
+                                "message": f"Attribute asset path uses a non-portable absolute path: '{ap.path}'.",
+                            }
+                        )
+
         return blocking_errors
 
     @staticmethod
@@ -148,12 +224,19 @@ class UsdCore:
         asset_name: str,
         components: dict[str, str],
         output_dir: str,
+        master_version_str: str = "v001",
         up_axis: str = "Y",
         meters_per_unit: float = 1.0,
     ) -> str:
-        """Create a deterministic master USD assembly with proper LIVRPS layer ordering."""
+        """
+        Create an immutable OpenUSD Component Assembly master file.
+        Uses Kind='component', ModelAPI assetInfo, Payload for heavy 'model'
+        geometry (enabling LoadNone in Layout), and LIVRPS-ordered References
+        for downstream department overrides.
+        """
         os.makedirs(output_dir, exist_ok=True)
-        master_usd_path = os.path.join(output_dir, f"{asset_name}.usda")
+        master_filename = f"{asset_name}_master_{master_version_str}.usda"
+        master_usd_path = os.path.join(output_dir, master_filename)
         if os.path.exists(master_usd_path):
             os.remove(master_usd_path)
 
@@ -162,21 +245,30 @@ class UsdCore:
         UsdGeom.SetStageMetersPerUnit(stage, meters_per_unit)
 
         root_prim_name = (
-            asset_name if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", asset_name) else f"_{asset_name}"
+            asset_name
+            if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", asset_name)
+            else f"_{asset_name}"
         )
         root_prim = stage.DefinePrim(f"/{root_prim_name}", "Xform")
         stage.SetDefaultPrim(root_prim)
+
+        model_api = Usd.ModelAPI(root_prim)
+        model_api.SetKind(Kind.Tokens.component)
+        model_api.SetAssetName(asset_name)
+        model_api.SetAssetIdentifier(Sdf.AssetPath(f"./{master_filename}"))
+        model_api.SetAssetVersion(master_version_str)
 
         strength_order = settings.LAYER_STRENGTH_ORDER
         ordered_depts = sorted(
             components.keys(),
             key=lambda dept: (
-                strength_order.index(dept) if dept in strength_order else len(strength_order),
+                strength_order.index(dept)
+                if dept in strength_order
+                else len(strength_order),
                 dept,
             ),
         )
 
-        root_layer = stage.GetRootLayer()
         asset_prefix = f"assets/{asset_name}/"
         for dept in ordered_depts:
             storage_key = components[dept]
@@ -185,10 +277,40 @@ class UsdCore:
                 if storage_key.startswith(asset_prefix)
                 else storage_key
             )
-            root_layer.subLayerPaths.append(relative_path)
+            if dept == "model":
+                root_prim.GetPayloads().AddPayload(relative_path)
+            else:
+                root_prim.GetReferences().AddReference(relative_path)
 
-        root_layer.Save()
+        stage.GetRootLayer().Save()
         return master_usd_path
+
+    @staticmethod
+    def extract_master_dependencies(master_file_path: str) -> list[str]:
+        """Inspect a master USD layer directly (without opening remote deps) to list relative component paths."""
+        layer = Sdf.Layer.FindOrOpen(master_file_path)
+        if not layer:
+            raise ValueError(f"Could not open master USD layer at '{master_file_path}'.")
+
+        paths: list[str] = []
+        seen: set[str] = set()
+
+        for sub_path in layer.subLayerPaths:
+            if sub_path and sub_path not in seen:
+                seen.add(sub_path)
+                paths.append(sub_path)
+
+        for prim_spec in layer.rootPrims:
+            for ref in prim_spec.referenceList.GetAddedOrExplicitItems():
+                if ref.assetPath and ref.assetPath not in seen:
+                    seen.add(ref.assetPath)
+                    paths.append(ref.assetPath)
+            for payload in prim_spec.payloadList.GetAddedOrExplicitItems():
+                if payload.assetPath and payload.assetPath not in seen:
+                    seen.add(payload.assetPath)
+                    paths.append(payload.assetPath)
+
+        return paths
 
     @staticmethod
     def create_usdz_package(master_usd_path: str, usdz_output_path: str) -> str:

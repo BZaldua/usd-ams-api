@@ -26,6 +26,9 @@ class Settings:
         "1",
     )
     STORAGE_BUCKET_NAME: str = os.getenv("OBJECT_STORAGE_BUCKET_NAME", "ams")
+    PRESIGNED_URL_EXPIRY_SECONDS: int = int(
+        os.getenv("PRESIGNED_URL_EXPIRY_SECONDS", "3600")
+    )
 
     # Local Cache Workspace
     WORKSPACE_CACHE: Path = Path(os.getenv("CACHE_DIR", "./.ams-cache"))
@@ -49,6 +52,28 @@ class Settings:
     LAYER_STRENGTH_ORDER: list[str] = _parse_csv_env(
         "LAYER_STRENGTH_ORDER", ["anim", "cfx", "rig", "lookdev", "model"]
     )
+
+    # Studio OpenUSD pipeline standards
+    STUDIO_UP_AXIS: str = os.getenv("STUDIO_UP_AXIS", "Y").upper()
+    STUDIO_METERS_PER_UNIT: float = float(os.getenv("STUDIO_METERS_PER_UNIT", "1.0"))
+    STRICT_STAGE_METRICS: bool = os.getenv("STRICT_STAGE_METRICS", "True").lower() in (
+        "true",
+        "1",
+    )
+    ALLOWED_DEPENDENCY_EXTENSIONS: set[str] = {
+        ".exr",
+        ".tx",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".tif",
+        ".tiff",
+        ".hdr",
+        ".rat",
+        ".usd",
+        ".usda",
+        ".usdc",
+    }
 
     def ensure_workspace_cache(self) -> Path:
         self.WORKSPACE_CACHE.mkdir(parents=True, exist_ok=True)

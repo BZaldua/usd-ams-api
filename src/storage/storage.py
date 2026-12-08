@@ -19,3 +19,7 @@ class StorageClientProtocol(Protocol):
     def file_exists(self, storage_key: str) -> bool:
         """Check whether an object exists in remote storage."""
         ...
+
+    def generate_presigned_url(self, storage_key: str, expires_in: int = 3600) -> str:
+        """Generate a temporary pre-signed GET URL for DCC / ArResolver consumption."""
+        ...

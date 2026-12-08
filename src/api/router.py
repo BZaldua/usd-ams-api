@@ -1,5 +1,6 @@
 import asyncio
 import os
+import shutil
 import uuid
 from pathlib import Path
 from typing import Annotated, Literal
@@ -11,6 +12,8 @@ from starlette.background import BackgroundTask
 from config.settings import settings
 from src.api.schemas import (
     AssetCreate,
+    AssetDependencyResponse,
+    AssetResolveManifestResponse,
     AssetResponse,
     AssetsListResponse,
     AssetTypesListResponse,
@@ -28,6 +31,20 @@ DepartmentPathParam = Annotated[
     str,
     ApiPath(min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9_]+$"),
 ]
+
+
+async def _stream_upload_to_path(file: UploadFile, dest_path: Path) -> int:
+    """Stream UploadFile to disk while enforcing MAX_UPLOAD_BYTES."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    total_bytes = 0
+    chunk_size = 1024 * 1024
+    with dest_path.open("wb") as buffer:
+        while chunk := await file.read(chunk_size):
+            total_bytes += len(chunk)
+            if total_bytes > settings.MAX_UPLOAD_BYTES:
+                raise FileTooLargeError(settings.MAX_UPLOAD_BYTES)
+            await asyncio.to_thread(buffer.write, chunk)
+    return total_bytes
 
 
 @router.get(
@@ -103,6 +120,7 @@ async def publish_usd_version(
     author: str = Form(..., min_length=1, max_length=64),
     comment: str = Form("", max_length=256),
     file: UploadFile = File(...),
+    dependencies: list[UploadFile] = File(default=[]),
     manager: UsdAMS = Depends(get_usd_ams),
 ):
     raw_name = Path(file.filename).name if file.filename else ""
@@ -113,17 +131,22 @@ async def publish_usd_version(
     asset = await manager.get_asset(asset_id)
 
     cache_dir = settings.ensure_workspace_cache()
-    temp_local_path = cache_dir / f"upload_{asset.id}_{uuid.uuid4().hex}.{ext}"
+    request_staging = cache_dir / f"publish_{asset.id}_{uuid.uuid4().hex}"
+    request_staging.mkdir(parents=True, exist_ok=True)
+    temp_local_path = request_staging / f"payload.{ext}"
 
     try:
-        total_bytes = 0
-        chunk_size = 1024 * 1024
-        with temp_local_path.open("wb") as buffer:
-            while chunk := await file.read(chunk_size):
-                total_bytes += len(chunk)
-                if total_bytes > settings.MAX_UPLOAD_BYTES:
-                    raise FileTooLargeError(settings.MAX_UPLOAD_BYTES)
-                await asyncio.to_thread(buffer.write, chunk)
+        await _stream_upload_to_path(file, temp_local_path)
+
+        dep_records: list[tuple[str, str, int]] = []
+        for idx, dep_file in enumerate(dependencies):
+            dep_raw = (dep_file.filename or "").replace("\\", "/")
+            dep_ext = Path(dep_raw).suffix.lower()
+            if dep_ext not in settings.ALLOWED_DEPENDENCY_EXTENSIONS:
+                raise UnsupportedFileExtensionError(dep_ext.lstrip("."))
+            dep_local = request_staging / f"dep_{idx}_{Path(dep_raw).name}"
+            dep_size = await _stream_upload_to_path(dep_file, dep_local)
+            dep_records.append((dep_raw, str(dep_local), dep_size))
 
         return await manager.publish_version(
             asset=asset,
@@ -131,10 +154,50 @@ async def publish_usd_version(
             local_usd_path=str(temp_local_path),
             author=author.strip(),
             comment=comment.strip(),
+            dependency_files=dep_records,
         )
     finally:
-        if temp_local_path.exists():
-            os.remove(temp_local_path)
+        if request_staging.exists():
+            shutil.rmtree(request_staging, ignore_errors=True)
+
+
+@router.post(
+    "/assets/{asset_id}/departments/{department_name}/versions/{version_number}/dependencies",
+    response_model=AssetDependencyResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_version_dependency(
+    asset_id: int,
+    department_name: DepartmentPathParam,
+    version_number: int,
+    relative_path: str = Form(..., min_length=1, max_length=512),
+    file: UploadFile = File(...),
+    manager: UsdAMS = Depends(get_usd_ams),
+):
+    """Attach an external dependency (texture, UDIM, sub-layer) to a version."""
+    dep_ext = Path(relative_path).suffix.lower()
+    if dep_ext not in settings.ALLOWED_DEPENDENCY_EXTENSIONS:
+        raise UnsupportedFileExtensionError(dep_ext.lstrip("."))
+
+    asset = await manager.get_asset(asset_id)
+    department = await manager.get_department(department_name, asset_id)
+
+    cache_dir = settings.ensure_workspace_cache()
+    temp_dep_path = cache_dir / f"dep_{asset.id}_{uuid.uuid4().hex}{dep_ext}"
+
+    try:
+        size_bytes = await _stream_upload_to_path(file, temp_dep_path)
+        return await manager.attach_dependency_to_version(
+            asset=asset,
+            department=department,
+            version_number=version_number,
+            relative_path=relative_path,
+            local_path=str(temp_dep_path),
+            size_bytes=size_bytes,
+        )
+    finally:
+        if temp_dep_path.exists():
+            os.remove(temp_dep_path)
 
 
 @router.put(
@@ -189,3 +252,19 @@ async def resolve_and_download_latest(
             lambda p=resolved_local_file: os.remove(p) if os.path.exists(p) else None
         ),
     )
+
+
+@router.get(
+    "/assets/{asset_id}/resolve/manifest",
+    response_model=AssetResolveManifestResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def resolve_asset_manifest(
+    asset_id: int, manager: UsdAMS = Depends(get_usd_ams)
+):
+    """
+    Return pre-signed URLs and SHA-256 checksums for the latest approved master
+    assembly, its USD layers, and external dependencies (DCC / ArResolver endpoint).
+    """
+    asset = await manager.get_asset(asset_id)
+    return await manager.resolve_asset_manifest(asset)
