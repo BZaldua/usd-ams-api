@@ -1,2 +1,179 @@
-# USD Asset Management API (usd-ams-api)
+# USD Asset Management API (`usd-ams-api`)
 
+A RESTful Asset Management System (AMS) built with **FastAPI**, **OpenUSD (`pxr`)**, **SQLAlchemy (async PostgreSQL)**, **SeaweedFS (S3-compatible object storage)**, and **Celery + Redis** for animation and VFX production pipelines.
+
+## Key Features
+
+- **Non-Destructive Versioning:** Immutable department versions (`v001`, `v002`, ...) serialized via pessimistic PostgreSQL row locks (`FOR UPDATE`), SHA-256 checksums, and S3 rollback compensation.
+- **OpenUSD Semantic & Pipeline Sanity Checks:** Validates uploaded `.usd`, `.usda`, and `.usdc` layers using `UsdValidation`, enforcing `defaultPrim`, studio `upAxis` / `metersPerUnit`, and portable relative asset paths across sublayers, references, payloads, and shader/texture asset attributes.
+- **DCC Metadata Preservation:** Merges `version` and `author` tracking tags into `customLayerData` and `comment` without overwriting existing DCC metadata.
+- **Dailies Review Workflow & Immutable History:** Appends review transitions (`Pending` → `In progress` → `Approved` / `Rejected`) while preserving full review feedback history per version.
+- **Automated OpenUSD Component Assembly:** On version approval, a Celery worker builds an immutable versioned master assembly (`{asset}_master_vXXX.usda`) using `Kind="component"`, `Usd.ModelAPI` `assetInfo`, `Payload` for base `model` geometry (enabling `LoadNone` in layout), and LIVRPS-ordered `References` for downstream departments (`anim`, `cfx`, `rig`, `lookdev`).
+- **External Dependencies & Asset Resolution:** Supports textures/UDIMs/sub-layers linked per version, self-contained `.usdz` packaging (`/resolve`), and pre-signed URL + SHA-256 manifests (`/resolve/manifest`) for DCCs and custom `ArResolver` plugins.
+
+---
+
+## Architecture Overview
+
+```text
+Client / DCC (Maya, Houdini, Unreal, usdview)
+   │
+   ├── REST API (FastAPI + uvicorn) ──▶ OpenUSD Validation & Metadata (pxr)
+   │       │
+   │       ├── PostgreSQL (SQLAlchemy Async + Alembic)
+   │       ├── SeaweedFS S3 (Boto3 ObjectStorageClient)
+   │       └── Redis Broker ──▶ Celery Worker (tasks.build_master + Redis Lock)
+```
+
+---
+
+## Tech Stack
+
+- **Python** >= 3.10
+- **API:** FastAPI, Uvicorn, Pydantic v2
+- **OpenUSD:** `usd-core >= 26.8` (`Usd`, `Sdf`, `UsdGeom`, `UsdUtils`, `UsdValidation`, `Kind`)
+- **Database:** PostgreSQL + `sqlalchemy[asyncio]` + `asyncpg` + Alembic
+- **Object Storage:** SeaweedFS (S3 API) via `boto3`
+- **Background Tasks:** Celery + Redis
+
+---
+
+## Quick Start
+
+### 1. Start Infrastructure Services
+
+Launch PostgreSQL, SeaweedFS (S3 on port `9000`), and Redis (`6379`) using Docker Compose:
+
+```bash
+docker compose up -d
+```
+
+### 2. Configure Environment
+
+Create a `.env` file based on `.env.example`:
+
+```dotenv
+# Database
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=postgres
+DB_PASSWORD=password
+DB_NAME=ams
+DB_URL=postgresql+asyncpg://postgres:password@localhost:5432/ams
+
+# Object Storage (SeaweedFS S3)
+OBJECT_STORAGE_ENDPOINT=http://localhost:9000
+OBJECT_STORAGE_ACCESS_KEY=fsadmin
+OBJECT_STORAGE_SECRET_KEY=fsadmin
+OBJECT_STORAGE_SECURE=False
+OBJECT_STORAGE_BUCKET_NAME=ams
+PRESIGNED_URL_EXPIRY_SECONDS=3600
+
+# Local Cache & Limits
+CACHE_DIR=./.ams-cache
+MAX_UPLOAD_BYTES=524288000
+
+# Redis / Celery
+REDIS_HOST=localhost:6379
+WORKER_DB=0
+
+# Pipeline & OpenUSD Standards
+CORS_ORIGINS=http://localhost:3000
+MASTER_DEPENDENCIES=model,rig
+LAYER_STRENGTH_ORDER=anim,cfx,rig,lookdev,model
+STUDIO_UP_AXIS=Y
+STUDIO_METERS_PER_UNIT=1.0
+STRICT_STAGE_METRICS=True
+```
+
+### 3. Install Dependencies & Apply Migrations
+
+```bash
+python -m venv env
+# Linux/macOS: source env/bin/activate
+# Windows PowerShell: .\env\Scripts\Activate.ps1
+
+pip install -e ".[dev]"
+alembic upgrade head
+```
+
+### 4. Run the API Server & Celery Worker
+
+Start the FastAPI server:
+
+```bash
+python server.py
+# Or with uvicorn directly:
+uvicorn server:app --host 0.0.0.0 --port 8000
+```
+
+In a separate terminal, start the Celery worker:
+
+```bash
+celery -A src.worker.worker.worker_app worker --loglevel=info
+```
+
+Interactive OpenAPI documentation is available at `http://localhost:8000/docs`.
+
+---
+
+## API Endpoints (`/api/v1`)
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/assets` | List all registered assets. |
+| `POST` | `/api/v1/assets` | Create a new asset (`name`, `asset_type`). Returns `409` on type conflict. |
+| `GET` | `/api/v1/assets/types` | List distinct asset types. |
+| `GET` | `/api/v1/assets/{asset_id}/departments` | List departments for an asset. |
+| `GET` | `/api/v1/assets/{asset_id}/departments/{department_name}/versions` | List all versions, reviews, and dependencies for a department. |
+| `POST` | `/api/v1/assets/{asset_id}/departments/{department_name}/publish` | Validate and publish a new USD version (with optional `dependencies` files). |
+| `POST` | `/api/v1/assets/{asset_id}/departments/{department_name}/versions/{version_number}/dependencies` | Attach an external dependency (texture, UDIM, sub-layer) to an existing version. |
+| `PUT` | `/api/v1/assets/{asset_id}/departments/{department_name}/versions/{version_number}/review` | Append a dailies review entry (`In progress`, `Approved`, `Rejected`). Approving triggers master assembly build. |
+| `GET` | `/api/v1/assets/{asset_id}/resolve` | Download the latest approved master assembly packaged as a self-contained `.usdz` file. |
+| `GET` | `/api/v1/assets/{asset_id}/resolve/manifest` | Return pre-signed S3 URLs and SHA-256 checksums for the master, layers, and dependencies. |
+
+---
+
+## Running Tests
+
+Run the automated test suite (OpenUSD validation/packaging tests and API/pipeline unit tests):
+
+```bash
+python -m pytest -v
+```
+
+---
+
+## Project Structure
+
+```text
+usd-ams-api/
+├── config/
+│   └── settings.py          # Environment-driven configuration & studio USD standards
+├── migrations/              # Alembic database migrations
+├── resources/               # Sample valid and invalid .usda files for testing
+├── src/
+│   ├── api/
+│   │   ├── router.py        # FastAPI endpoints
+│   │   └── schemas.py       # Pydantic v2 request/response models
+│   ├── database/
+│   │   ├── connection.py    # Async SQLAlchemy engine & session manager
+│   │   ├── models.py        # Asset, Department, Version, Review, AssetDependency, MasterAssembly
+│   │   └── repository.py    # Database queries & locking helpers
+│   ├── storage/
+│   │   ├── client.py        # Boto3 / SeaweedFS S3 implementation
+│   │   └── storage.py       # StorageClientProtocol interface
+│   ├── usd/
+│   │   └── core.py          # OpenUSD metadata, sanity checks, Component Assembly, USDZ
+│   ├── worker/
+│   │   ├── tasks.py         # Celery build_master task with Redis lock & NullPool DB engine
+│   │   └── worker.py        # Celery app configuration
+│   ├── dependencies.py      # FastAPI dependency injection & cached storage client
+│   ├── exception_handler.py # Global & domain HTTP exception handlers
+│   ├── exceptions.py        # Domain exception definitions
+│   └── manager.py           # UsdAMS orchestration facade
+├── tests/                   # Automated pytest suite
+├── docker-compose.yaml      # Local Postgres, SeaweedFS, and Redis stack
+├── pyproject.toml           # Project metadata, dependencies, and tool config
+└── server.py                # FastAPI entrypoint & lifespan management
+```

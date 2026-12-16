@@ -17,3 +17,8 @@ services:
       - AWS_ACCESS_KEY_ID=fsadmin
       - AWS_SECRET_ACCESS_KEY=fsadmin
     command: 'server -s3 -s3.port=8333 -dir=/data'
+
+  cache:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
