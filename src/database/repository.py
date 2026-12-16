@@ -252,3 +252,15 @@ class AssetRepository:
         )
         result = await self.session.execute(query)
         return list(result.scalars().all())
+
+    async def get_checksums_by_storage_keys(
+        self, storage_keys: List[str]
+    ) -> Dict[str, str]:
+        """Fetch SHA-256 checksums mapped by storage_key for a list of Version keys."""
+        if not storage_keys:
+            return {}
+        query = select(Version.storage_key, Version.checksum_sha256).where(
+            Version.storage_key.in_(storage_keys)
+        )
+        result = await self.session.execute(query)
+        return {row.storage_key: row.checksum_sha256 for row in result.all()}

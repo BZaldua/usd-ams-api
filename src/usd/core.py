@@ -306,11 +306,23 @@ class UsdCore:
                 paths.append(sub_path)
 
         for prim_spec in layer.rootPrims:
-            for ref in prim_spec.referenceList.GetAddedOrExplicitItems():
+            all_refs = (
+                list(prim_spec.referenceList.explicitItems)
+                + list(prim_spec.referenceList.prependedItems)
+                + list(prim_spec.referenceList.appendedItems)
+                + list(prim_spec.referenceList.addedItems)
+            )
+            for ref in all_refs:
                 if ref.assetPath and ref.assetPath not in seen:
                     seen.add(ref.assetPath)
                     paths.append(ref.assetPath)
-            for payload in prim_spec.payloadList.GetAddedOrExplicitItems():
+            all_payloads = (
+                list(prim_spec.payloadList.explicitItems)
+                + list(prim_spec.payloadList.prependedItems)
+                + list(prim_spec.payloadList.appendedItems)
+                + list(prim_spec.payloadList.addedItems)
+            )
+            for payload in all_payloads:
                 if payload.assetPath and payload.assetPath not in seen:
                     seen.add(payload.assetPath)
                     paths.append(payload.assetPath)

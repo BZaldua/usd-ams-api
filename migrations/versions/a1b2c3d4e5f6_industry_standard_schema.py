@@ -35,6 +35,14 @@ def upgrade() -> None:
         "versions",
         sa.Column("review_status", sa.String(length=32), nullable=False, server_default="Pending"),
     )
+    op.execute(
+        """
+        UPDATE versions
+        SET review_status = reviews.status
+        FROM reviews
+        WHERE reviews.version_id = versions.id
+        """
+    )
 
     op.alter_column(
         "reviews",

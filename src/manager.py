@@ -39,7 +39,7 @@ from src.worker.worker import worker_app
 logger = logging.getLogger(__name__)
 
 
-def _sanitize_relative_path(raw_path: str) -> str:
+def sanitize_relative_path(raw_path: str) -> str:
     """Normalize a relative dependency path and block traversal or absolute paths."""
     normalized = raw_path.replace("\\", "/").strip()
     normalized = posixpath.normpath(normalized)
@@ -160,7 +160,7 @@ class UsdAMS:
         sanitized_deps: list[tuple[str, str, int]] = []
         for raw_rel, dep_local_path, size_bytes in dependency_files or []:
             sanitized_deps.append(
-                (_sanitize_relative_path(raw_rel), dep_local_path, size_bytes)
+                (sanitize_relative_path(raw_rel), dep_local_path, size_bytes)
             )
 
         uploaded_keys: list[str] = []
@@ -275,7 +275,7 @@ class UsdAMS:
         if not version:
             raise VersionsNotFoundError(asset.name, department.name, version_number)
 
-        clean_rel = _sanitize_relative_path(relative_path)
+        clean_rel = sanitize_relative_path(relative_path)
         version_str = f"v{version_number:03d}"
         dep_storage_key = (
             f"assets/{asset.name}/{department.name}/dependencies/"
@@ -460,14 +460,18 @@ class UsdAMS:
             )
 
         asset_prefix = f"assets/{asset.name}/"
-        component_storage_keys: list[str] = []
+        component_storage_keys = [
+            f"{asset_prefix}{rel_path.removeprefix('./')}"
+            for rel_path in rel_component_paths
+        ]
+        component_checksums = await self.repo.get_checksums_by_storage_keys(
+            component_storage_keys
+        )
+
         component_items: list[dict[str, Any]] = []
         expires_in = settings.PRESIGNED_URL_EXPIRY_SECONDS
 
-        for rel_path in rel_component_paths:
-            clean_rel = rel_path.removeprefix("./")
-            storage_key = f"{asset_prefix}{clean_rel}"
-            component_storage_keys.append(storage_key)
+        for rel_path, storage_key in zip(rel_component_paths, component_storage_keys):
             url = await asyncio.to_thread(
                 self.storage.generate_presigned_url, storage_key, expires_in
             )
@@ -476,7 +480,7 @@ class UsdAMS:
                     "relative_path": rel_path,
                     "storage_key": storage_key,
                     "url": url,
-                    "checksum_sha256": None,
+                    "checksum_sha256": component_checksums.get(storage_key),
                 }
             )
 

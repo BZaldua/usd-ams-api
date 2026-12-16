@@ -224,6 +224,9 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
     )
     ams.repo.get_latest_master_assembly = AsyncMock(return_value=master_record)
     ams.repo.get_dependencies_by_storage_keys = AsyncMock(return_value=[dep_record])
+    ams.repo.get_checksums_by_storage_keys = AsyncMock(
+        return_value={model_key: "sha_m", rig_key: "sha_r"}
+    )
 
     usdz_path = await ams.resolve_asset(asset, str(tmp_path))
     assert Path(usdz_path).exists()
@@ -233,6 +236,7 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
     assert manifest["master_version"] == 1
     assert manifest["master_storage_key"] == master_key
     assert len(manifest["components"]) == 2
+    assert {c["checksum_sha256"] for c in manifest["components"]} == {"sha_m", "sha_r"}
     assert manifest["dependencies"][0]["relative_path"] == "textures/wood.png"
 
 
@@ -280,5 +284,103 @@ async def test_api_endpoints_create_conflict_and_manifest():
             resp_manifest = await client.get("/api/v1/assets/1/resolve/manifest")
             assert resp_manifest.status_code == 200
             assert resp_manifest.json()["master_version"] == 2
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
+    tmp_path: Path,
+):
+    from pxr import Sdf, Usd, UsdGeom, UsdShade
+
+    usd_path = tmp_path / "lookdev.usda"
+    stage = Usd.Stage.CreateNew(str(usd_path))
+    UsdGeom.SetStageUpAxis(stage, "Y")
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    root = stage.DefinePrim("/MesaMadera", "Xform")
+    stage.SetDefaultPrim(root)
+    shader = UsdShade.Shader.Define(stage, "/MesaMadera/Mat/WoodTex")
+    shader.CreateIdAttr("UsdUVTexture")
+    shader.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
+        Sdf.AssetPath("./textures/wood.png")
+    )
+    stage.GetRootLayer().Save()
+
+    session = _make_session_mock()
+    storage = InMemoryStorageClient()
+    ams = UsdAMS(session, storage)
+
+    asset = Asset(id=1, name="mesa_madera", asset_type="prop")
+    dept = Department(id=20, asset_id=1, name="lookdev")
+    ams.repo.get_asset_by_id = AsyncMock(return_value=asset)
+    ams.get_or_create_department = AsyncMock(return_value=dept)
+    ams.repo.get_latest_version = AsyncMock(return_value=None)
+
+    now = datetime.now(timezone.utc)
+
+    async def fake_get_version_with_review(version_id: int):
+        return SimpleNamespace(
+            id=1,
+            version_number=1,
+            storage_key="assets/mesa_madera/lookdev/mesa_madera_lookdev_v001.usda",
+            usd_format="usda",
+            up_axis="Y",
+            meters_per_unit=1.0,
+            checksum_sha256="abc",
+            author="BZaldua",
+            comment="Lookdev with texture",
+            review_status="Pending",
+            review=SimpleNamespace(
+                status="Pending", reviewer=None, comment=None, created_at=now
+            ),
+            reviews=[
+                SimpleNamespace(
+                    status="Pending", reviewer=None, comment=None, created_at=now
+                )
+            ],
+            dependencies=[
+                SimpleNamespace(
+                    id=1,
+                    relative_path="textures/wood.png",
+                    storage_key="assets/mesa_madera/lookdev/dependencies/v001/textures/wood.png",
+                    checksum_sha256="texsha",
+                    size_bytes=8,
+                    created_at=now,
+                )
+            ],
+            created_at=now,
+        )
+
+    ams.repo.get_version_with_review = AsyncMock(
+        side_effect=fake_get_version_with_review
+    )
+
+    app.dependency_overrides[get_usd_ams] = lambda: ams
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            resp = await client.post(
+                "/api/v1/assets/1/departments/lookdev/publish",
+                data={
+                    "author": "BZaldua",
+                    "comment": "Lookdev with texture",
+                    "dependency_paths": "textures/wood.png",
+                },
+                files=[
+                    ("file", ("lookdev.usda", usd_path.read_bytes(), "text/plain")),
+                    ("dependencies", ("wood.png", b"pngbytes", "image/png")),
+                ],
+            )
+            assert resp.status_code == 201, resp.text
+            body = resp.json()
+            assert body["version_number"] == 1
+            assert body["dependencies"][0]["relative_path"] == "textures/wood.png"
+            assert (
+                "assets/mesa_madera/lookdev/dependencies/v001/textures/wood.png"
+                in storage.objects
+            )
     finally:
         app.dependency_overrides.clear()

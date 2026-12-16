@@ -23,7 +23,7 @@ from src.api.schemas import (
 )
 from src.dependencies import get_usd_ams
 from src.exceptions import FileTooLargeError, UnsupportedFileExtensionError
-from src.manager import UsdAMS
+from src.manager import UsdAMS, sanitize_relative_path
 
 router = APIRouter(prefix="/api/v1", tags=["AMS - API"])
 
@@ -121,6 +121,7 @@ async def publish_usd_version(
     comment: str = Form("", max_length=256),
     file: UploadFile = File(...),
     dependencies: list[UploadFile] = File(default=[]),
+    dependency_paths: list[str] = Form(default=[]),
     manager: UsdAMS = Depends(get_usd_ams),
 ):
     raw_name = Path(file.filename).name if file.filename else ""
@@ -128,25 +129,34 @@ async def publish_usd_version(
     if ext not in {"usd", "usda", "usdc"}:
         raise UnsupportedFileExtensionError(ext)
 
+    if dependency_paths and len(dependency_paths) != len(dependencies):
+        raise ValueError(
+            "dependency_paths count must match the number of uploaded dependencies."
+        )
+
     asset = await manager.get_asset(asset_id)
 
     cache_dir = settings.ensure_workspace_cache()
     request_staging = cache_dir / f"publish_{asset.id}_{uuid.uuid4().hex}"
     request_staging.mkdir(parents=True, exist_ok=True)
-    temp_local_path = request_staging / f"payload.{ext}"
+    main_filename = f"payload.{ext}"
+    temp_local_path = request_staging / main_filename
 
     try:
         await _stream_upload_to_path(file, temp_local_path)
 
         dep_records: list[tuple[str, str, int]] = []
         for idx, dep_file in enumerate(dependencies):
-            dep_raw = (dep_file.filename or "").replace("\\", "/")
-            dep_ext = Path(dep_raw).suffix.lower()
+            raw_rel = dependency_paths[idx] if dependency_paths else (dep_file.filename or "")
+            clean_rel = sanitize_relative_path(raw_rel)
+            if clean_rel == main_filename:
+                raise ValueError(f"Dependency path '{clean_rel}' conflicts with main payload.")
+            dep_ext = Path(clean_rel).suffix.lower()
             if dep_ext not in settings.ALLOWED_DEPENDENCY_EXTENSIONS:
                 raise UnsupportedFileExtensionError(dep_ext.lstrip("."))
-            dep_local = request_staging / f"dep_{idx}_{Path(dep_raw).name}"
+            dep_local = request_staging / clean_rel
             dep_size = await _stream_upload_to_path(dep_file, dep_local)
-            dep_records.append((dep_raw, str(dep_local), dep_size))
+            dep_records.append((clean_rel, str(dep_local), dep_size))
 
         return await manager.publish_version(
             asset=asset,
