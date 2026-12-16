@@ -1,12 +1,11 @@
 import asyncio
 import logging
 import os
-import posixpath
 import shutil
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -32,36 +31,31 @@ from src.exceptions import (
     UsdValidationError,
     VersionsNotFoundError,
 )
+from src.storage.paths import AssetStoragePaths, sanitize_relative_path
 from src.storage.storage import StorageClientProtocol
 from src.usd.core import UsdCore
 from src.worker.worker import worker_app
 
 logger = logging.getLogger(__name__)
 
-
-def sanitize_relative_path(raw_path: str) -> str:
-    """Normalize a relative dependency path and block traversal or absolute paths."""
-    normalized = raw_path.replace("\\", "/").strip()
-    normalized = posixpath.normpath(normalized)
-    if (
-        not normalized
-        or normalized in (".", "..")
-        or normalized.startswith("/")
-        or normalized.startswith("../")
-        or ":" in normalized.split("/")[0]
-    ):
-        raise ValueError(f"Invalid relative dependency path: '{raw_path}'.")
-    return normalized.lstrip("./")
+_ALLOWED_REVIEW_TRANSITIONS: dict[str, set[str]] = {
+    "Pending": {"In progress", "Approved", "Rejected"},
+    "In progress": {"Approved", "Rejected"},
+}
 
 
 class UsdAMS:
-    """Main Facade orchestrating Database, Object Storage, and USD integrations."""
+    """Main Facade orchestrating Database, Object Storage, and OpenUSD integrations."""
 
     def __init__(self, session: AsyncSession, storage_client: StorageClientProtocol):
         """Inject the active request-scoped database session and storage client."""
         self.session = session
         self.storage = storage_client
         self.repo = AssetRepository(session)
+
+    # ------------------------------------------------------------------
+    # Query & Metadata Operations
+    # ------------------------------------------------------------------
 
     async def list_departments(self, asset_id: int) -> List[str]:
         """Get list of all Departments for an asset."""
@@ -73,19 +67,19 @@ class UsdAMS:
         return await self.repo.get_all_assets()
 
     async def list_asset_types(self) -> List[str]:
-        """Get list of types of Assets."""
+        """Get list of distinct Asset types."""
         return await self.repo.get_asset_types()
 
     async def get_versions_for_asset_and_department(
         self, asset: Asset, department: Department
     ) -> List[Version]:
-        """Get a list of Versions of a specific Department - Asset."""
+        """Get all versions of a specific Asset department."""
         return await self.repo.get_versions_by_asset_id_and_department_id(
             asset.id, department.id
         )
 
     async def get_department(self, department_name: str, asset_id: int) -> Department:
-        """Get a specific Department info."""
+        """Fetch a specific Department or raise DepartmentNotFoundError."""
         normalized_name = department_name.strip().lower()
         department = await self.repo.get_department(normalized_name, asset_id)
         if not department:
@@ -95,6 +89,7 @@ class UsdAMS:
     async def get_or_create_department(
         self, department_name: str, asset_id: int, commit: bool = False
     ) -> Department:
+        """Fetch an existing Department or create it safely inside a savepoint."""
         normalized_name = department_name.strip().lower()
         try:
             return await self.get_department(normalized_name, asset_id)
@@ -108,19 +103,17 @@ class UsdAMS:
                 return await self.get_department(normalized_name, asset_id)
 
     async def get_asset(self, asset_id: int) -> Asset:
-        """Get Asset data."""
+        """Fetch an Asset by ID or raise AssetNotFoundError."""
         asset = await self.repo.get_asset_by_id(asset_id)
         if not asset:
             raise AssetNotFoundError(asset_id)
         return asset
 
     async def save_asset(self, name: str, asset_type: str) -> Asset:
-        """Save a new unique Asset or return the existing matching asset record."""
+        """Save a new unique Asset or return the existing matching record."""
         existing = await self.repo.get_asset_by_name(name)
         if existing:
-            if existing.asset_type != asset_type:
-                raise AssetConflictError(name, existing.asset_type, asset_type)
-            return existing
+            return self._validate_existing_asset_type(existing, asset_type)
 
         try:
             return await self.repo.add_asset(name, asset_type)
@@ -128,10 +121,18 @@ class UsdAMS:
             await self.session.rollback()
             existing = await self.repo.get_asset_by_name(name)
             if existing:
-                if existing.asset_type != asset_type:
-                    raise AssetConflictError(name, existing.asset_type, asset_type)
-                return existing
+                return self._validate_existing_asset_type(existing, asset_type)
             raise
+
+    @staticmethod
+    def _validate_existing_asset_type(existing: Asset, requested_type: str) -> Asset:
+        if existing.asset_type != requested_type:
+            raise AssetConflictError(existing.name, existing.asset_type, requested_type)
+        return existing
+
+    # ------------------------------------------------------------------
+    # Publishing & Dependencies
+    # ------------------------------------------------------------------
 
     async def publish_version(
         self,
@@ -142,44 +143,26 @@ class UsdAMS:
         comment: str = "",
         dependency_files: list[tuple[str, str, int]] | None = None,
     ) -> Version:
-        """
-        Automate USD ingestion pipeline:
-        1. Validate raw USD parameters and studio standards out-of-transaction.
-        2. Resolve or create department inside the active transaction.
-        3. Acquire pessimistic row lock on department for non-destructive versioning.
-        4. Inject layer tracking metadata, compute SHA-256, and upload USD + dependencies.
-        5. Commit structured schema values to PostgreSQL (compensating storage on error).
-        """
+        """Validate a USD layer, lock its department, upload immutably, and commit."""
         sanity_errors = await asyncio.to_thread(UsdCore.sanity_check, local_usd_path)
         if sanity_errors:
             raise UsdValidationError(sanity_errors)
 
         usd_meta = await asyncio.to_thread(UsdCore.extract_metadata, local_usd_path)
-        ext = usd_meta["usd_format"]
-
-        sanitized_deps: list[tuple[str, str, int]] = []
-        for raw_rel, dep_local_path, size_bytes in dependency_files or []:
-            sanitized_deps.append(
-                (sanitize_relative_path(raw_rel), dep_local_path, size_bytes)
-            )
+        sanitized_deps = [
+            (sanitize_relative_path(raw_rel), dep_path, size)
+            for raw_rel, dep_path, size in (dependency_files or [])
+        ]
 
         uploaded_keys: list[str] = []
         try:
             department = await self.get_or_create_department(
                 department_name, asset.id, commit=False
             )
+            await self._lock_department_row(department.id)
 
-            await self.session.execute(
-                select(Department.id)
-                .where(Department.id == department.id)
-                .with_for_update()
-            )
-
-            latest_version = await self.repo.get_latest_version(asset.id, department.id)
-            next_version_num = (
-                (latest_version.version_number + 1) if latest_version else 1
-            )
-            version_str = f"v{next_version_num:03d}"
+            next_num = await self._next_version_number(asset.id, department.id)
+            version_str = f"v{next_num:03d}"
 
             await asyncio.to_thread(
                 UsdCore.add_metadata, local_usd_path, version_str, author
@@ -187,26 +170,17 @@ class UsdAMS:
             usd_checksum = await asyncio.to_thread(
                 UsdCore.compute_sha256, local_usd_path
             )
-
-            storage_key = (
-                f"assets/{asset.name}/{department.name}/"
-                f"{asset.name}_{department.name}_{version_str}.{ext}"
+            storage_key = AssetStoragePaths.version_key(
+                asset.name, department.name, version_str, usd_meta["usd_format"]
             )
-            if await asyncio.to_thread(self.storage.file_exists, storage_key):
-                raise RuntimeError(
-                    f"Non-destructive storage guard: object '{storage_key}' already exists."
-                )
-
-            await asyncio.to_thread(
-                self.storage.upload_file, local_usd_path, storage_key
-            )
+            await self._upload_immutable(local_usd_path, storage_key)
             uploaded_keys.append(storage_key)
 
             version_entry = Version(
                 department_id=department.id,
-                version_number=next_version_num,
+                version_number=next_num,
                 storage_key=storage_key,
-                usd_format=ext,
+                usd_format=usd_meta["usd_format"],
                 up_axis=usd_meta["up_axis"],
                 meters_per_unit=usd_meta["meters_per_unit"],
                 checksum_sha256=usd_checksum,
@@ -218,43 +192,18 @@ class UsdAMS:
             self.session.add(version_entry)
             await self.session.flush()
 
-            for rel_path, dep_local_path, size_bytes in sanitized_deps:
-                dep_checksum = await asyncio.to_thread(
-                    UsdCore.compute_sha256, dep_local_path
-                )
-                dep_storage_key = (
-                    f"assets/{asset.name}/{department.name}/dependencies/"
-                    f"{version_str}/{rel_path}"
-                )
-                if await asyncio.to_thread(self.storage.file_exists, dep_storage_key):
-                    raise RuntimeError(
-                        f"Non-destructive storage guard: dependency '{dep_storage_key}' already exists."
-                    )
-                await asyncio.to_thread(
-                    self.storage.upload_file, dep_local_path, dep_storage_key
-                )
-                uploaded_keys.append(dep_storage_key)
-
-                await self.repo.add_dependency(
-                    version_id=version_entry.id,
-                    relative_path=rel_path,
-                    storage_key=dep_storage_key,
-                    checksum_sha256=dep_checksum,
-                    size_bytes=size_bytes,
-                )
-
+            await self._upload_and_register_dependencies(
+                asset_name=asset.name,
+                department_name=department.name,
+                version_id=version_entry.id,
+                version_str=version_str,
+                dependencies=sanitized_deps,
+                uploaded_keys=uploaded_keys,
+            )
             await self.session.commit()
         except Exception:
             await self.session.rollback()
-            for key in uploaded_keys:
-                try:
-                    await asyncio.to_thread(self.storage.delete_file, key)
-                except Exception as cleanup_exc:
-                    logger.error(
-                        "Failed to compensate uploaded storage object '%s': %s",
-                        key,
-                        cleanup_exc,
-                    )
+            await self._compensate_storage(uploaded_keys)
             raise
 
         return await self.repo.get_version_with_review(version_entry.id)
@@ -268,7 +217,7 @@ class UsdAMS:
         local_path: str,
         size_bytes: int,
     ) -> AssetDependency:
-        """Attach an immutable external dependency (texture, UDIM, sub-asset) to an existing version."""
+        """Attach an immutable external dependency (texture, UDIM, sub-layer) to a version."""
         version = await self.repo.get_version_by_asset_and_department(
             asset.id, department.id, version_number
         )
@@ -276,19 +225,11 @@ class UsdAMS:
             raise VersionsNotFoundError(asset.name, department.name, version_number)
 
         clean_rel = sanitize_relative_path(relative_path)
-        version_str = f"v{version_number:03d}"
-        dep_storage_key = (
-            f"assets/{asset.name}/{department.name}/dependencies/"
-            f"{version_str}/{clean_rel}"
+        dep_storage_key = AssetStoragePaths.dependency_key(
+            asset.name, department.name, f"v{version_number:03d}", clean_rel
         )
-
-        if await asyncio.to_thread(self.storage.file_exists, dep_storage_key):
-            raise RuntimeError(
-                f"Non-destructive storage guard: dependency '{dep_storage_key}' already exists."
-            )
-
         checksum = await asyncio.to_thread(UsdCore.compute_sha256, local_path)
-        await asyncio.to_thread(self.storage.upload_file, local_path, dep_storage_key)
+        await self._upload_immutable(local_path, dep_storage_key)
 
         try:
             dep = await self.repo.add_dependency(
@@ -303,15 +244,12 @@ class UsdAMS:
             return dep
         except Exception:
             await self.session.rollback()
-            try:
-                await asyncio.to_thread(self.storage.delete_file, dep_storage_key)
-            except Exception as cleanup_exc:
-                logger.error(
-                    "Failed to compensate dependency object '%s': %s",
-                    dep_storage_key,
-                    cleanup_exc,
-                )
+            await self._compensate_storage([dep_storage_key])
             raise
+
+    # ------------------------------------------------------------------
+    # Dailies Reviews
+    # ------------------------------------------------------------------
 
     async def add_review_to_version(
         self,
@@ -322,110 +260,58 @@ class UsdAMS:
         reviewer: str | None = None,
         review_comment: str | None = None,
     ) -> Version:
+        """Append an immutable dailies review entry and trigger master build on approval."""
         version = await self.repo.get_version_by_asset_and_department(
             asset.id, department.id, version_number
         )
         if not version:
             raise VersionsNotFoundError(asset.name, department.name, version_number)
 
-        current_status = version.review_status
-        if not self._can_review_change_status(current_status, status):
-            raise ReviewStatusChangeNotAllowedError(current_status, status)
+        if not self._can_review_change_status(version.review_status, status):
+            raise ReviewStatusChangeNotAllowedError(version.review_status, status)
 
-        new_review = Review(
-            status=status,
-            reviewer=reviewer,
-            comment=review_comment,
-            version_id=version.id,
+        self.session.add(
+            Review(
+                status=status,
+                reviewer=reviewer,
+                comment=review_comment,
+                version_id=version.id,
+            )
         )
-        self.session.add(new_review)
         version.review_status = status
 
         await self.session.commit()
         updated_version = await self.repo.get_version_with_review(version.id)
 
         if status == "Approved":
-            try:
-                await asyncio.to_thread(
-                    worker_app.send_task, "tasks.build_master", args=[asset.id]
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Review approved for asset_id=%s, but failed to enqueue build_master: %s",
-                    asset.id,
-                    exc,
-                )
+            await self._enqueue_master_build(asset.id)
 
         return updated_version
 
-    def _can_review_change_status(self, old_status: str, new_status: str) -> bool:
-        allowed_transitions = {
-            "Pending": {"In progress", "Approved", "Rejected"},
-            "In progress": {"Approved", "Rejected"},
-        }
-        return new_status in allowed_transitions.get(old_status, set())
+    @staticmethod
+    def _can_review_change_status(old_status: str, new_status: str) -> bool:
+        return new_status in _ALLOWED_REVIEW_TRANSITIONS.get(old_status, set())
+
+    # ------------------------------------------------------------------
+    # Resolution & Master Assembly
+    # ------------------------------------------------------------------
 
     async def resolve_asset(self, asset: Asset, download_dir: str) -> str:
-        """
-        Download the exact latest immutable MasterAssembly and every layer/dependency
-        explicitly referenced inside it, returning a self-contained USDZ package.
-        """
-        latest_master = await self.repo.get_latest_master_assembly(asset.id)
-        if not latest_master:
-            raise MasterFileNotFoundError(settings.MASTER_DEPENDENCIES)
-
+        """Package the latest MasterAssembly and its dependencies into a self-contained USDZ."""
         staging_dir = Path(download_dir) / f"resolve_{asset.id}_{uuid.uuid4().hex}"
         staging_dir.mkdir(parents=True, exist_ok=True)
         usdz_dest_path = Path(download_dir) / f"{asset.name}_{uuid.uuid4().hex}.usdz"
 
         try:
-            local_master_path = staging_dir / os.path.basename(latest_master.storage_key)
-            try:
-                await asyncio.to_thread(
-                    self.storage.download_file,
-                    latest_master.storage_key,
-                    str(local_master_path),
-                )
-            except FileNotFoundError as exc:
-                raise StorageFileNotFoundError(latest_master.storage_key) from exc
-
-            rel_component_paths = await asyncio.to_thread(
-                UsdCore.extract_master_dependencies, str(local_master_path)
+            _, local_master_path, rel_paths = await self._stage_latest_master(
+                asset, staging_dir
             )
-            asset_prefix = f"assets/{asset.name}/"
-            component_storage_keys: list[str] = []
-
-            for rel_path in rel_component_paths:
-                clean_rel = rel_path.removeprefix("./")
-                storage_key = f"{asset_prefix}{clean_rel}"
-                component_storage_keys.append(storage_key)
-
-                component_dest = staging_dir / clean_rel
-                component_dest.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    await asyncio.to_thread(
-                        self.storage.download_file, storage_key, str(component_dest)
-                    )
-                except FileNotFoundError as exc:
-                    raise StorageFileNotFoundError(storage_key) from exc
-
-            # Download any registered external dependencies (textures, UDIMs) for those exact component versions
-            ext_deps = await self.repo.get_dependencies_by_storage_keys(
-                component_storage_keys
+            component_keys = await self._download_master_components(
+                asset.name, rel_paths, staging_dir
             )
-            for dep in ext_deps:
-                # Extract department folder from storage_key: assets/{asset}/{dept}/dependencies/...
-                parts = dep.storage_key.removeprefix(asset_prefix).split("/", 1)
-                dept_folder = parts[0] if parts else ""
-                dep_dest = staging_dir / dept_folder / dep.relative_path
-                dep_dest.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    await asyncio.to_thread(
-                        self.storage.download_file, dep.storage_key, str(dep_dest)
-                    )
-                except FileNotFoundError as exc:
-                    raise StorageFileNotFoundError(dep.storage_key) from exc
-
+            await self._download_component_dependencies(
+                asset.name, component_keys, staging_dir
+            )
             await asyncio.to_thread(
                 UsdCore.create_usdz_package,
                 str(local_master_path),
@@ -438,71 +324,23 @@ class UsdAMS:
 
     async def resolve_asset_manifest(self, asset: Asset) -> dict[str, Any]:
         """Return pre-signed URLs and SHA-256 checksums for DCC / ArResolver consumption."""
-        latest_master = await self.repo.get_latest_master_assembly(asset.id)
-        if not latest_master:
-            raise MasterFileNotFoundError(settings.MASTER_DEPENDENCIES)
-
         with tempfile.TemporaryDirectory() as tmp_dir:
-            local_master_path = Path(tmp_dir) / os.path.basename(
-                latest_master.storage_key
-            )
-            try:
-                await asyncio.to_thread(
-                    self.storage.download_file,
-                    latest_master.storage_key,
-                    str(local_master_path),
-                )
-            except FileNotFoundError as exc:
-                raise StorageFileNotFoundError(latest_master.storage_key) from exc
-
-            rel_component_paths = await asyncio.to_thread(
-                UsdCore.extract_master_dependencies, str(local_master_path)
+            latest_master, _, rel_paths = await self._stage_latest_master(
+                asset, Path(tmp_dir)
             )
 
-        asset_prefix = f"assets/{asset.name}/"
-        component_storage_keys = [
-            f"{asset_prefix}{rel_path.removeprefix('./')}"
-            for rel_path in rel_component_paths
+        component_keys = [
+            AssetStoragePaths.from_relative_component(asset.name, rel_path)
+            for rel_path in rel_paths
         ]
-        component_checksums = await self.repo.get_checksums_by_storage_keys(
-            component_storage_keys
+        component_items = await self._build_component_manifest(
+            rel_paths, component_keys
         )
-
-        component_items: list[dict[str, Any]] = []
-        expires_in = settings.PRESIGNED_URL_EXPIRY_SECONDS
-
-        for rel_path, storage_key in zip(rel_component_paths, component_storage_keys):
-            url = await asyncio.to_thread(
-                self.storage.generate_presigned_url, storage_key, expires_in
-            )
-            component_items.append(
-                {
-                    "relative_path": rel_path,
-                    "storage_key": storage_key,
-                    "url": url,
-                    "checksum_sha256": component_checksums.get(storage_key),
-                }
-            )
-
-        ext_deps = await self.repo.get_dependencies_by_storage_keys(
-            component_storage_keys
-        )
-        dep_items: list[dict[str, Any]] = []
-        for dep in ext_deps:
-            dep_url = await asyncio.to_thread(
-                self.storage.generate_presigned_url, dep.storage_key, expires_in
-            )
-            dep_items.append(
-                {
-                    "relative_path": dep.relative_path,
-                    "storage_key": dep.storage_key,
-                    "url": dep_url,
-                    "checksum_sha256": dep.checksum_sha256,
-                }
-            )
-
+        dep_items = await self._build_dependency_manifest(component_keys)
         master_url = await asyncio.to_thread(
-            self.storage.generate_presigned_url, latest_master.storage_key, expires_in
+            self.storage.generate_presigned_url,
+            latest_master.storage_key,
+            settings.PRESIGNED_URL_EXPIRY_SECONDS,
         )
 
         return {
@@ -518,17 +356,14 @@ class UsdAMS:
 
     async def build_master_usd(self, asset_id: int) -> str | None:
         """Build and persist an immutable versioned MasterAssembly from approved components."""
-        dependencies_exist = await self.repo.exists_asset_with_departments(
+        if not await self.repo.exists_asset_with_departments(
             asset_id, settings.MASTER_DEPENDENCIES, approved_only=True
-        )
-        if not dependencies_exist:
+        ):
             return None
 
-        # Lock the asset row so sequential master version numbering cannot race
         await self.session.execute(
             select(Asset.id).where(Asset.id == asset_id).with_for_update()
         )
-
         asset = await self.repo.get_asset_by_id(asset_id)
         if not asset:
             return None
@@ -541,7 +376,6 @@ class UsdAMS:
 
         next_master_num = await self.repo.get_next_master_version_number(asset_id)
         master_ver_str = f"v{next_master_num:03d}"
-
         base_component = component_versions.get("model") or next(
             iter(component_versions.values())
         )
@@ -567,40 +401,184 @@ class UsdAMS:
                 master_checksum = await asyncio.to_thread(
                     UsdCore.compute_sha256, master_path
                 )
-                object_storage_path = (
-                    f"assets/{asset.name}/{os.path.basename(master_path)}"
+                object_key = AssetStoragePaths.master_key(
+                    asset.name, os.path.basename(master_path)
                 )
-                if await asyncio.to_thread(
-                    self.storage.file_exists, object_storage_path
-                ):
-                    raise RuntimeError(
-                        f"Non-destructive storage guard: master '{object_storage_path}' already exists."
-                    )
+                await self._upload_immutable(master_path, object_key)
+                uploaded_key = object_key
 
-                await asyncio.to_thread(
-                    self.storage.upload_file, master_path, object_storage_path
+            self.session.add(
+                MasterAssembly(
+                    asset_id=asset.id,
+                    version_number=next_master_num,
+                    storage_key=uploaded_key,
+                    checksum_sha256=master_checksum,
+                    component_versions=version_snapshot,
                 )
-                uploaded_key = object_storage_path
-
-            master_record = MasterAssembly(
-                asset_id=asset.id,
-                version_number=next_master_num,
-                storage_key=uploaded_key,
-                checksum_sha256=master_checksum,
-                component_versions=version_snapshot,
             )
-            self.session.add(master_record)
             await self.session.commit()
             return uploaded_key
         except Exception:
             await self.session.rollback()
             if uploaded_key:
-                try:
-                    await asyncio.to_thread(self.storage.delete_file, uploaded_key)
-                except Exception as cleanup_exc:
-                    logger.error(
-                        "Failed to compensate master object '%s': %s",
-                        uploaded_key,
-                        cleanup_exc,
-                    )
+                await self._compensate_storage([uploaded_key])
             raise
+
+    # ------------------------------------------------------------------
+    # Internal Helpers
+    # ------------------------------------------------------------------
+
+    async def _lock_department_row(self, department_id: int) -> None:
+        await self.session.execute(
+            select(Department.id)
+            .where(Department.id == department_id)
+            .with_for_update()
+        )
+
+    async def _next_version_number(self, asset_id: int, department_id: int) -> int:
+        latest = await self.repo.get_latest_version(asset_id, department_id)
+        return (latest.version_number + 1) if latest else 1
+
+    async def _upload_immutable(self, local_path: str, storage_key: str) -> None:
+        if await asyncio.to_thread(self.storage.file_exists, storage_key):
+            raise RuntimeError(
+                f"Non-destructive storage guard: object '{storage_key}' already exists."
+            )
+        await asyncio.to_thread(self.storage.upload_file, local_path, storage_key)
+
+    async def _download_required(self, storage_key: str, dest_path: Path) -> None:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            await asyncio.to_thread(
+                self.storage.download_file, storage_key, str(dest_path)
+            )
+        except FileNotFoundError as exc:
+            raise StorageFileNotFoundError(storage_key) from exc
+
+    async def _compensate_storage(self, keys: Sequence[str]) -> None:
+        for key in keys:
+            try:
+                await asyncio.to_thread(self.storage.delete_file, key)
+            except Exception as cleanup_exc:
+                logger.error(
+                    "Failed to compensate uploaded storage object '%s': %s",
+                    key,
+                    cleanup_exc,
+                )
+
+    async def _upload_and_register_dependencies(
+        self,
+        asset_name: str,
+        department_name: str,
+        version_id: int,
+        version_str: str,
+        dependencies: list[tuple[str, str, int]],
+        uploaded_keys: list[str],
+    ) -> None:
+        for rel_path, dep_local_path, size_bytes in dependencies:
+            dep_checksum = await asyncio.to_thread(
+                UsdCore.compute_sha256, dep_local_path
+            )
+            dep_key = AssetStoragePaths.dependency_key(
+                asset_name, department_name, version_str, rel_path
+            )
+            await self._upload_immutable(dep_local_path, dep_key)
+            uploaded_keys.append(dep_key)
+
+            await self.repo.add_dependency(
+                version_id=version_id,
+                relative_path=rel_path,
+                storage_key=dep_key,
+                checksum_sha256=dep_checksum,
+                size_bytes=size_bytes,
+            )
+
+    async def _enqueue_master_build(self, asset_id: int) -> None:
+        try:
+            await asyncio.to_thread(
+                worker_app.send_task, "tasks.build_master", args=[asset_id]
+            )
+        except Exception as exc:
+            logger.warning(
+                "Review approved for asset_id=%s, but failed to enqueue build_master: %s",
+                asset_id,
+                exc,
+            )
+
+    async def _stage_latest_master(
+        self, asset: Asset, staging_dir: Path
+    ) -> tuple[MasterAssembly, Path, list[str]]:
+        latest_master = await self.repo.get_latest_master_assembly(asset.id)
+        if not latest_master:
+            raise MasterFileNotFoundError(settings.MASTER_DEPENDENCIES)
+
+        local_master_path = staging_dir / os.path.basename(latest_master.storage_key)
+        await self._download_required(latest_master.storage_key, local_master_path)
+        rel_paths = await asyncio.to_thread(
+            UsdCore.extract_master_dependencies, str(local_master_path)
+        )
+        return latest_master, local_master_path, rel_paths
+
+    async def _download_master_components(
+        self, asset_name: str, rel_paths: list[str], staging_dir: Path
+    ) -> list[str]:
+        component_keys: list[str] = []
+        for rel_path in rel_paths:
+            clean_rel = rel_path.removeprefix("./")
+            storage_key = AssetStoragePaths.from_relative_component(
+                asset_name, rel_path
+            )
+            component_keys.append(storage_key)
+            await self._download_required(storage_key, staging_dir / clean_rel)
+        return component_keys
+
+    async def _download_component_dependencies(
+        self, asset_name: str, component_keys: list[str], staging_dir: Path
+    ) -> None:
+        ext_deps = await self.repo.get_dependencies_by_storage_keys(component_keys)
+        for dep in ext_deps:
+            dept_folder = AssetStoragePaths.extract_department_folder(
+                asset_name, dep.storage_key
+            )
+            dep_dest = staging_dir / dept_folder / dep.relative_path
+            await self._download_required(dep.storage_key, dep_dest)
+
+    async def _build_component_manifest(
+        self, rel_paths: list[str], component_keys: list[str]
+    ) -> list[dict[str, Any]]:
+        checksums = await self.repo.get_checksums_by_storage_keys(component_keys)
+        expires_in = settings.PRESIGNED_URL_EXPIRY_SECONDS
+        items: list[dict[str, Any]] = []
+        for rel_path, storage_key in zip(rel_paths, component_keys):
+            url = await asyncio.to_thread(
+                self.storage.generate_presigned_url, storage_key, expires_in
+            )
+            items.append(
+                {
+                    "relative_path": rel_path,
+                    "storage_key": storage_key,
+                    "url": url,
+                    "checksum_sha256": checksums.get(storage_key),
+                }
+            )
+        return items
+
+    async def _build_dependency_manifest(
+        self, component_keys: list[str]
+    ) -> list[dict[str, Any]]:
+        ext_deps = await self.repo.get_dependencies_by_storage_keys(component_keys)
+        expires_in = settings.PRESIGNED_URL_EXPIRY_SECONDS
+        items: list[dict[str, Any]] = []
+        for dep in ext_deps:
+            dep_url = await asyncio.to_thread(
+                self.storage.generate_presigned_url, dep.storage_key, expires_in
+            )
+            items.append(
+                {
+                    "relative_path": dep.relative_path,
+                    "storage_key": dep.storage_key,
+                    "url": dep_url,
+                    "checksum_sha256": dep.checksum_sha256,
+                }
+            )
+        return items

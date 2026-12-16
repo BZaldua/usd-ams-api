@@ -23,7 +23,8 @@ from src.api.schemas import (
 )
 from src.dependencies import get_usd_ams
 from src.exceptions import FileTooLargeError, UnsupportedFileExtensionError
-from src.manager import UsdAMS, sanitize_relative_path
+from src.manager import UsdAMS
+from src.storage.paths import sanitize_relative_path
 
 router = APIRouter(prefix="/api/v1", tags=["AMS - API"])
 
@@ -31,6 +32,26 @@ DepartmentPathParam = Annotated[
     str,
     ApiPath(min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9_]+$"),
 ]
+
+
+def _remove_file_if_exists(file_path: str) -> None:
+    if os.path.exists(file_path):
+        os.remove(file_path)
+
+
+def _extract_usd_extension(filename: str | None) -> str:
+    raw_name = Path(filename).name if filename else ""
+    ext = raw_name.rsplit(".", 1)[-1].lower() if "." in raw_name else ""
+    if ext not in {"usd", "usda", "usdc"}:
+        raise UnsupportedFileExtensionError(ext)
+    return ext
+
+
+def _validate_dependency_extension(relative_path: str) -> str:
+    ext = Path(relative_path).suffix.lower()
+    if ext not in settings.ALLOWED_DEPENDENCY_EXTENSIONS:
+        raise UnsupportedFileExtensionError(ext.lstrip("."))
+    return ext
 
 
 async def _stream_upload_to_path(file: UploadFile, dest_path: Path) -> int:
@@ -47,13 +68,38 @@ async def _stream_upload_to_path(file: UploadFile, dest_path: Path) -> int:
     return total_bytes
 
 
+async def _stage_dependency_uploads(
+    dependencies: list[UploadFile],
+    dependency_paths: list[str],
+    staging_dir: Path,
+    main_filename: str,
+) -> list[tuple[str, str, int]]:
+    if dependency_paths and len(dependency_paths) != len(dependencies):
+        raise ValueError(
+            "dependency_paths count must match the number of uploaded dependencies."
+        )
+
+    staged: list[tuple[str, str, int]] = []
+    for idx, dep_file in enumerate(dependencies):
+        raw_rel = dependency_paths[idx] if dependency_paths else (dep_file.filename or "")
+        clean_rel = sanitize_relative_path(raw_rel)
+        if clean_rel == main_filename:
+            raise ValueError(
+                f"Dependency path '{clean_rel}' conflicts with main payload."
+            )
+        _validate_dependency_extension(clean_rel)
+        dep_local = staging_dir / clean_rel
+        dep_size = await _stream_upload_to_path(dep_file, dep_local)
+        staged.append((clean_rel, str(dep_local), dep_size))
+    return staged
+
+
 @router.get(
     "/assets", response_model=AssetsListResponse, status_code=status.HTTP_200_OK
 )
 async def get_all_assets(manager: UsdAMS = Depends(get_usd_ams)):
     """Return a list of all Assets."""
-    assets = await manager.list_assets()
-    return {"assets": assets}
+    return {"assets": await manager.list_assets()}
 
 
 @router.get(
@@ -63,8 +109,7 @@ async def get_all_assets(manager: UsdAMS = Depends(get_usd_ams)):
 )
 async def get_all_asset_types(manager: UsdAMS = Depends(get_usd_ams)):
     """Return a list of all Asset types."""
-    types = await manager.list_asset_types()
-    return {"types": types}
+    return {"types": await manager.list_asset_types()}
 
 
 @router.get(
@@ -75,8 +120,7 @@ async def get_all_asset_types(manager: UsdAMS = Depends(get_usd_ams)):
 async def get_all_departments(asset_id: int, manager: UsdAMS = Depends(get_usd_ams)):
     """Return a list of all Departments for an existing Asset."""
     await manager.get_asset(asset_id)
-    departments = await manager.list_departments(asset_id)
-    return {"departments": departments}
+    return {"departments": await manager.list_departments(asset_id)}
 
 
 @router.get(
@@ -92,11 +136,8 @@ async def get_asset_versions(
     """Return list of versions of Asset - Department."""
     asset = await manager.get_asset(asset_id)
     department = await manager.get_department(department_name, asset_id)
-
-    asset_versions = await manager.get_versions_for_asset_and_department(
-        asset, department
-    )
-    return {"versions": asset_versions}
+    versions = await manager.get_versions_for_asset_and_department(asset, department)
+    return {"versions": versions}
 
 
 @router.post(
@@ -124,40 +165,21 @@ async def publish_usd_version(
     dependency_paths: list[str] = Form(default=[]),
     manager: UsdAMS = Depends(get_usd_ams),
 ):
-    raw_name = Path(file.filename).name if file.filename else ""
-    ext = raw_name.rsplit(".", 1)[-1].lower() if "." in raw_name else ""
-    if ext not in {"usd", "usda", "usdc"}:
-        raise UnsupportedFileExtensionError(ext)
-
-    if dependency_paths and len(dependency_paths) != len(dependencies):
-        raise ValueError(
-            "dependency_paths count must match the number of uploaded dependencies."
-        )
-
+    ext = _extract_usd_extension(file.filename)
     asset = await manager.get_asset(asset_id)
 
-    cache_dir = settings.ensure_workspace_cache()
-    request_staging = cache_dir / f"publish_{asset.id}_{uuid.uuid4().hex}"
+    request_staging = (
+        settings.ensure_workspace_cache() / f"publish_{asset.id}_{uuid.uuid4().hex}"
+    )
     request_staging.mkdir(parents=True, exist_ok=True)
     main_filename = f"payload.{ext}"
     temp_local_path = request_staging / main_filename
 
     try:
         await _stream_upload_to_path(file, temp_local_path)
-
-        dep_records: list[tuple[str, str, int]] = []
-        for idx, dep_file in enumerate(dependencies):
-            raw_rel = dependency_paths[idx] if dependency_paths else (dep_file.filename or "")
-            clean_rel = sanitize_relative_path(raw_rel)
-            if clean_rel == main_filename:
-                raise ValueError(f"Dependency path '{clean_rel}' conflicts with main payload.")
-            dep_ext = Path(clean_rel).suffix.lower()
-            if dep_ext not in settings.ALLOWED_DEPENDENCY_EXTENSIONS:
-                raise UnsupportedFileExtensionError(dep_ext.lstrip("."))
-            dep_local = request_staging / clean_rel
-            dep_size = await _stream_upload_to_path(dep_file, dep_local)
-            dep_records.append((clean_rel, str(dep_local), dep_size))
-
+        dep_records = await _stage_dependency_uploads(
+            dependencies, dependency_paths, request_staging, main_filename
+        )
         return await manager.publish_version(
             asset=asset,
             department_name=department_name,
@@ -185,15 +207,13 @@ async def upload_version_dependency(
     manager: UsdAMS = Depends(get_usd_ams),
 ):
     """Attach an external dependency (texture, UDIM, sub-layer) to a version."""
-    dep_ext = Path(relative_path).suffix.lower()
-    if dep_ext not in settings.ALLOWED_DEPENDENCY_EXTENSIONS:
-        raise UnsupportedFileExtensionError(dep_ext.lstrip("."))
-
+    dep_ext = _validate_dependency_extension(relative_path)
     asset = await manager.get_asset(asset_id)
     department = await manager.get_department(department_name, asset_id)
 
-    cache_dir = settings.ensure_workspace_cache()
-    temp_dep_path = cache_dir / f"dep_{asset.id}_{uuid.uuid4().hex}{dep_ext}"
+    temp_dep_path = (
+        settings.ensure_workspace_cache() / f"dep_{asset.id}_{uuid.uuid4().hex}{dep_ext}"
+    )
 
     try:
         size_bytes = await _stream_upload_to_path(file, temp_dep_path)
@@ -206,8 +226,7 @@ async def upload_version_dependency(
             size_bytes=size_bytes,
         )
     finally:
-        if temp_dep_path.exists():
-            os.remove(temp_dep_path)
+        _remove_file_if_exists(str(temp_dep_path))
 
 
 @router.put(
@@ -224,9 +243,9 @@ async def update_version_review(
     review_status: Literal["In progress", "Rejected", "Approved"] = Form(...),
     manager: UsdAMS = Depends(get_usd_ams),
 ):
+    """Append a dailies review entry to a specific department version."""
     asset = await manager.get_asset(asset_id)
     department = await manager.get_department(department_name, asset_id)
-
     return await manager.add_review_to_version(
         asset,
         department,
@@ -245,12 +264,8 @@ async def update_version_review(
 async def resolve_and_download_latest(
     asset_id: int, manager: UsdAMS = Depends(get_usd_ams)
 ):
-    """
-    Download latest approved master assembly and its dependencies packaged as a
-    self-contained USDZ file.
-    """
+    """Download latest approved master assembly packaged as a self-contained USDZ."""
     asset = await manager.get_asset(asset_id)
-
     cache_dir = str(settings.ensure_workspace_cache())
     resolved_local_file = await manager.resolve_asset(asset, cache_dir)
 
@@ -258,9 +273,7 @@ async def resolve_and_download_latest(
         path=resolved_local_file,
         filename=f"{asset.name}.usdz",
         media_type="model/vnd.usdz+zip",
-        background=BackgroundTask(
-            lambda p=resolved_local_file: os.remove(p) if os.path.exists(p) else None
-        ),
+        background=BackgroundTask(_remove_file_if_exists, resolved_local_file),
     )
 
 
@@ -272,9 +285,6 @@ async def resolve_and_download_latest(
 async def resolve_asset_manifest(
     asset_id: int, manager: UsdAMS = Depends(get_usd_ams)
 ):
-    """
-    Return pre-signed URLs and SHA-256 checksums for the latest approved master
-    assembly, its USD layers, and external dependencies (DCC / ArResolver endpoint).
-    """
+    """Return pre-signed URLs and SHA-256 checksums for DCC / ArResolver consumption."""
     asset = await manager.get_asset(asset_id)
     return await manager.resolve_asset_manifest(asset)

@@ -5,15 +5,27 @@ from config.settings import settings
 from src.storage.storage import StorageClientProtocol
 
 
+def _normalize_endpoint(endpoint: str, secure: bool) -> str:
+    """Ensure S3 endpoint URL includes an explicit HTTP/HTTPS scheme."""
+    if endpoint.startswith(("http://", "https://")):
+        return endpoint
+    scheme = "https" if secure else "http"
+    return f"{scheme}://{endpoint}"
+
+
+def _get_s3_error_code(exc: ClientError) -> str | None:
+    return exc.response.get("Error", {}).get("Code")
+
+
 class ObjectStorageClient(StorageClientProtocol):
     """Boto3/S3 implementation that satisfies StorageClientProtocol."""
 
-    def __init__(self) -> None:
-        scheme = "https" if settings.STORAGE_SECURE else "http"
-        endpoint = settings.STORAGE_ENDPOINT
-        if not endpoint.startswith(("http://", "https://")):
-            endpoint = f"{scheme}://{endpoint}"
+    _NOT_FOUND_CODES = frozenset({"404", "NoSuchBucket", "NoSuchKey"})
 
+    def __init__(self) -> None:
+        endpoint = _normalize_endpoint(
+            settings.STORAGE_ENDPOINT, settings.STORAGE_SECURE
+        )
         self.storage = boto3.client(
             "s3",
             endpoint_url=endpoint,
@@ -28,11 +40,10 @@ class ObjectStorageClient(StorageClientProtocol):
         try:
             self.storage.head_bucket(Bucket=self.bucket)
         except ClientError as exc:
-            error_code = exc.response.get("Error", {}).get("Code")
-            if error_code in ("404", "NoSuchBucket"):
+            if _get_s3_error_code(exc) in self._NOT_FOUND_CODES:
                 self.storage.create_bucket(Bucket=self.bucket)
-            else:
-                raise
+                return
+            raise
 
     def upload_file(self, local_path: str, storage_key: str) -> None:
         """Upload USD or dependency file to Object Storage."""
@@ -46,8 +57,7 @@ class ObjectStorageClient(StorageClientProtocol):
         try:
             self.storage.download_file(self.bucket, storage_key, dest_path)
         except ClientError as exc:
-            error_code = exc.response.get("Error", {}).get("Code")
-            if error_code in ("404", "NoSuchKey"):
+            if _get_s3_error_code(exc) in self._NOT_FOUND_CODES:
                 raise FileNotFoundError(
                     f"Asset with key {storage_key} does not exist: {exc}"
                 ) from exc
@@ -70,8 +80,7 @@ class ObjectStorageClient(StorageClientProtocol):
             self.storage.head_object(Bucket=self.bucket, Key=storage_key)
             return True
         except ClientError as exc:
-            error_code = exc.response.get("Error", {}).get("Code")
-            if error_code in ("404", "NoSuchKey"):
+            if _get_s3_error_code(exc) in self._NOT_FOUND_CODES:
                 return False
             raise
 

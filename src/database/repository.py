@@ -1,6 +1,6 @@
 from typing import Dict, List, Optional
 
-from sqlalchemy import distinct, func, select
+from sqlalchemy import Select, distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -12,6 +12,15 @@ class AssetRepository:
 
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    @staticmethod
+    def _version_base_query() -> Select[tuple[Version]]:
+        """Base Version query joined with Department and eager-loaded Reviews/Dependencies."""
+        return (
+            select(Version)
+            .join(Version.department)
+            .options(selectinload(Version.reviews), selectinload(Version.dependencies))
+        )
 
     async def get_all_departments(self, asset_id: int) -> List[Department]:
         """Fetch all Departments for a given asset."""
@@ -34,6 +43,7 @@ class AssetRepository:
     async def add_department(
         self, name: str, asset_id: int, commit: bool = True
     ) -> Department:
+        """Create and persist or flush a new Department row."""
         department = Department(name=name, asset_id=asset_id)
         self.session.add(department)
         if commit:
@@ -44,7 +54,7 @@ class AssetRepository:
         return department
 
     async def get_all_assets(self) -> List[Asset]:
-        """Fetch all assets."""
+        """Fetch all assets ordered by ID."""
         query = select(Asset).order_by(Asset.id.asc())
         result = await self.session.execute(query)
         return list(result.scalars().all())
@@ -55,9 +65,9 @@ class AssetRepository:
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
-    async def get_asset_by_id(self, id: int) -> Optional[Asset]:
+    async def get_asset_by_id(self, asset_id: int) -> Optional[Asset]:
         """Search an Asset by ID."""
-        query = select(Asset).where(Asset.id == id)
+        query = select(Asset).where(Asset.id == asset_id)
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
@@ -68,6 +78,7 @@ class AssetRepository:
         return result.scalar_one_or_none()
 
     async def add_asset(self, name: str, asset_type: str) -> Asset:
+        """Create and commit a new Asset record."""
         asset = Asset(name=name, asset_type=asset_type)
         self.session.add(asset)
         await self.session.commit()
@@ -79,9 +90,7 @@ class AssetRepository:
     ) -> List[Version]:
         """Get all versions of a specific department belonging to an asset."""
         query = (
-            select(Version)
-            .join(Version.department)
-            .options(selectinload(Version.reviews), selectinload(Version.dependencies))
+            self._version_base_query()
             .where(
                 Department.asset_id == asset_id,
                 Version.department_id == department_id,
@@ -95,15 +104,10 @@ class AssetRepository:
         self, asset_id: int, department_id: int, version_number: int
     ) -> Optional[Version]:
         """Retrieve a specific version scoped strictly by asset, department, and version number."""
-        query = (
-            select(Version)
-            .join(Version.department)
-            .options(selectinload(Version.reviews), selectinload(Version.dependencies))
-            .where(
-                Department.asset_id == asset_id,
-                Version.department_id == department_id,
-                Version.version_number == version_number,
-            )
+        query = self._version_base_query().where(
+            Department.asset_id == asset_id,
+            Version.department_id == department_id,
+            Version.version_number == version_number,
         )
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
@@ -229,6 +233,7 @@ class AssetRepository:
         checksum_sha256: str,
         size_bytes: int,
     ) -> AssetDependency:
+        """Stage a new AssetDependency record in the current session."""
         dep = AssetDependency(
             version_id=version_id,
             relative_path=relative_path,
