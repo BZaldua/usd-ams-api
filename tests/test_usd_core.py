@@ -77,13 +77,13 @@ def test_add_metadata_preserves_existing_dcc_layer_data(tmp_path: Path):
     layer.comment = "Initial sculpt"
     layer.Save()
 
-    UsdCore.add_metadata(str(usd_copy), "v003", "BZaldua")
+    UsdCore.add_metadata(str(usd_copy), "v003", "John Doe")
 
     updated = Sdf.Layer.FindOrOpen(str(usd_copy))
     assert updated.customLayerData["dcc"] == "maya_2026"
     assert updated.customLayerData["fps"] == 24
     assert updated.customLayerData["version"] == "v003"
-    assert updated.customLayerData["author"] == "BZaldua"
+    assert updated.customLayerData["author"] == "John Doe"
     assert "Initial sculpt" in updated.comment
     assert "Version: v003" in updated.comment
 

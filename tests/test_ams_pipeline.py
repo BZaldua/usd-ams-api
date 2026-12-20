@@ -95,7 +95,7 @@ async def test_publish_version_compensates_storage_on_db_commit_failure(tmp_path
             asset=asset,
             department_name="model",
             local_usd_path=str(usd_copy),
-            author="BZaldua",
+            author="John Doe",
             comment="Initial model",
             dependency_files=[("textures/wood.png", str(dep_file), 14)],
         )
@@ -121,7 +121,7 @@ async def test_review_dailies_history_and_celery_trigger_on_approval(monkeypatch
         up_axis="Y",
         meters_per_unit=1.0,
         checksum_sha256="abc",
-        author="BZaldua",
+        author="John Doe",
         review_status="Pending",
         reviews=[Review(id=1, status="Pending", version_id=100)],
         dependencies=[],
@@ -344,7 +344,7 @@ async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
             up_axis="Y",
             meters_per_unit=1.0,
             checksum_sha256="abc",
-            author="BZaldua",
+            author="John Doe",
             comment="Lookdev with texture",
             review_status="Pending",
             review=SimpleNamespace(
@@ -381,7 +381,7 @@ async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
             resp = await client.post(
                 "/api/v1/assets/1/departments/lookdev/publish",
                 data={
-                    "author": "BZaldua",
+                    "author": "John Doe",
                     "comment": "Lookdev with texture",
                     "dependency_paths": "textures/wood.png",
                 },
