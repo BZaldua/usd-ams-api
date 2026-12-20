@@ -204,5 +204,5 @@ usd-ams-api/
 Using the files included in `resources/` (`cube_model.usda` and `cube_rig.usda`), the API automatically generates this animation:
 
 * **Master file:** [`output/cube_master_v001.usda`](output/cube_master_v001.usda)
-* **Preview:** 
+* **Preview:** <br/>
 ![Animation generated with Blender](output/cube_master_v001_preview.gif)
