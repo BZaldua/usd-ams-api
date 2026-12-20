@@ -168,6 +168,7 @@ usd-ams-api/
 ├── config/
 │   └── settings.py          # Environment-driven configuration & studio USD standards
 ├── migrations/              # Alembic database migrations
+├── output/                  # Example output
 ├── resources/               # Sample valid and invalid .usda files for testing
 ├── src/
 │   ├── api/
@@ -200,7 +201,7 @@ usd-ams-api/
 
 ## Example Output
 
-Using the files included in `data/` (`cube_model.usda` and `cube_rig.usda`), the API automatically generates this animation:
+Using the files included in `resources/` (`cube_model.usda` and `cube_rig.usda`), the API automatically generates this animation:
 
 * **Master file:** [`output/cube_master_v001.usda`](output/cube_master_v001.usda)
 * **Preview:** 
