@@ -159,7 +159,13 @@ async def test_review_dailies_history_and_celery_trigger_on_approval(monkeypatch
 async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
     session = _make_session_mock()
     storage = InMemoryStorageClient()
-    ams = UsdAMS(session, storage)
+
+    class FakePreviewRenderer:
+        def render_turntable(self, master_usd_path: str, output_gif_path: str) -> str:
+            Path(output_gif_path).write_bytes(b"GIF89a-turntable")
+            return output_gif_path
+
+    ams = UsdAMS(session, storage, preview_renderer=FakePreviewRenderer())
 
     model_key = "assets/mesa_madera/model/mesa_madera_model_v001.usda"
     rig_key = "assets/mesa_madera/rig/mesa_madera_rig_v001.usda"
@@ -195,25 +201,6 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
         review_status="Approved",
     )
 
-    ams.repo.exists_asset_with_departments = AsyncMock(return_value=True)
-    ams.repo.get_asset_by_id = AsyncMock(return_value=asset)
-    ams.repo.get_latest_component_versions_by_asset = AsyncMock(
-        return_value={"model": model_ver, "rig": rig_ver}
-    )
-    ams.repo.get_next_master_version_number = AsyncMock(return_value=1)
-
-    master_key = await ams.build_master_usd(1)
-    assert master_key == "assets/mesa_madera/mesa_madera_master_v001.usda"
-    assert master_key in storage.objects
-
-    master_record = MasterAssembly(
-        id=1,
-        asset_id=1,
-        version_number=1,
-        storage_key=master_key,
-        checksum_sha256="sha_master",
-        component_versions={"model": 1, "rig": 1},
-    )
     dep_record = AssetDependency(
         id=1,
         version_id=1,
@@ -222,8 +209,32 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
         checksum_sha256="sha_tex",
         size_bytes=7,
     )
-    ams.repo.get_latest_master_assembly = AsyncMock(return_value=master_record)
+
+    ams.repo.exists_asset_with_departments = AsyncMock(return_value=True)
+    ams.repo.get_asset_by_id = AsyncMock(return_value=asset)
+    ams.repo.get_latest_component_versions_by_asset = AsyncMock(
+        return_value={"model": model_ver, "rig": rig_ver}
+    )
+    ams.repo.get_next_master_version_number = AsyncMock(return_value=1)
     ams.repo.get_dependencies_by_storage_keys = AsyncMock(return_value=[dep_record])
+
+    master_key = await ams.build_master_usd(1)
+    preview_key = "assets/mesa_madera/mesa_madera_master_v001_preview.gif"
+    assert master_key == "assets/mesa_madera/mesa_madera_master_v001.usda"
+    assert master_key in storage.objects
+    assert preview_key in storage.objects
+    assert storage.objects[preview_key] == b"GIF89a-turntable"
+
+    master_record = MasterAssembly(
+        id=1,
+        asset_id=1,
+        version_number=1,
+        storage_key=master_key,
+        preview_storage_key=preview_key,
+        checksum_sha256="sha_master",
+        component_versions={"model": 1, "rig": 1},
+    )
+    ams.repo.get_latest_master_assembly = AsyncMock(return_value=master_record)
     ams.repo.get_checksums_by_storage_keys = AsyncMock(
         return_value={model_key: "sha_m", rig_key: "sha_r"}
     )
@@ -235,9 +246,14 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
     manifest = await ams.resolve_asset_manifest(asset)
     assert manifest["master_version"] == 1
     assert manifest["master_storage_key"] == master_key
+    assert manifest["preview_storage_key"] == preview_key
+    assert manifest["preview_url"].startswith("https://storage.local/ams/")
     assert len(manifest["components"]) == 2
     assert {c["checksum_sha256"] for c in manifest["components"]} == {"sha_m", "sha_r"}
     assert manifest["dependencies"][0]["relative_path"] == "textures/wood.png"
+
+    downloaded_preview = await ams.resolve_preview(asset, str(tmp_path))
+    assert Path(downloaded_preview).read_bytes() == b"GIF89a-turntable"
 
 
 @pytest.mark.asyncio

@@ -99,5 +99,7 @@ class AssetResolveManifestResponse(BaseModel):
     master_storage_key: str
     master_url: str
     master_checksum_sha256: str
+    preview_storage_key: Optional[str] = None
+    preview_url: Optional[str] = None
     components: List[ManifestResourceItem]
     dependencies: List[ManifestResourceItem] = Field(default_factory=list)

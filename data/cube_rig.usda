@@ -1,0 +1,42 @@
+#usda 1.0
+(
+    defaultPrim = "AssetRoot"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+
+def SkelRoot "AssetRoot" (
+    kind = "component"
+)
+{
+    def Skeleton "Rig_Skel"
+    {
+        uniform token[] joints = ["Root_Jnt", "Root_Jnt/Top_Jnt"]
+        uniform matrix4d[] bindTransforms = [
+            ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ),
+            ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1) )
+        ]
+        uniform matrix4d[] restTransforms = [
+            ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ),
+            ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1) )
+        ]
+    }
+
+    over "Geom"
+    {
+        over "Body_Geo" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {
+            rel skel:skeleton = </AssetRoot/Rig_Skel>
+            int[] primvars:skel:jointIndices = [0, 0, 1, 1, 1, 1, 0, 0] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+            float[] primvars:skel:jointWeights = [1, 1, 1, 1, 1, 1, 1, 1] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+        }
+    }
+}

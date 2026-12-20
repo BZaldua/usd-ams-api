@@ -45,6 +45,10 @@ class AssetStoragePaths:
     def master_key(asset_name: str, master_filename: str) -> str:
         return f"assets/{asset_name}/{master_filename}"
 
+    @staticmethod
+    def master_preview_key(asset_name: str, version_str: str) -> str:
+        return f"assets/{asset_name}/{asset_name}_master_{version_str}_preview.gif"
+
     @classmethod
     def from_relative_component(cls, asset_name: str, relative_path: str) -> str:
         return f"{cls.asset_prefix(asset_name)}{relative_path.removeprefix('./')}"

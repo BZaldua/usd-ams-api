@@ -1,0 +1,20 @@
+#usda 1.0
+(
+    defaultPrim = "chair"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "chair" (
+    assetInfo = {
+        asset identifier = @./chair_master_v001.usda@
+        string name = "chair"
+        string version = "v001"
+    }
+    kind = "component"
+    prepend payload = @./model/chair_model_v001.usda@
+    prepend references = @./rig/chair_rig_v001.usda@
+)
+{
+}
+

@@ -177,6 +177,9 @@ class MasterAssembly(Base):
     )
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
+    preview_storage_key: Mapped[Optional[str]] = mapped_column(
+        String(512), nullable=True, unique=True
+    )
     checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     component_versions: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(

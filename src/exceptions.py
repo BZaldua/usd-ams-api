@@ -147,3 +147,10 @@ class MasterFileNotFoundError(AmsError):
 class StorageFileNotFoundError(AmsError):
     def __init__(self, filepath: str):
         super().__init__(f"Asset file {filepath} not found.")
+
+
+class PreviewNotFoundError(AmsError):
+    def __init__(self, asset_identifier: int | str):
+        super().__init__(
+            f"No rendered turntable preview is available for asset '{asset_identifier}'."
+        )

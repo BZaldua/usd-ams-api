@@ -9,6 +9,7 @@ A RESTful Asset Management System (AMS) built with **FastAPI**, **OpenUSD (`pxr`
 - **DCC Metadata Preservation:** Merges `version` and `author` tracking tags into `customLayerData` and `comment` without overwriting existing DCC metadata.
 - **Dailies Review Workflow & Immutable History:** Appends review transitions (`Pending` → `In progress` → `Approved` / `Rejected`) while preserving full review feedback history per version.
 - **Automated OpenUSD Component Assembly:** On version approval, a Celery worker builds an immutable versioned master assembly (`{asset}_master_vXXX.usda`) using `Kind="component"`, `Usd.ModelAPI` `assetInfo`, `Payload` for base `model` geometry (enabling `LoadNone` in layout), and LIVRPS-ordered `References` for downstream departments (`anim`, `cfx`, `rig`, `lookdev`).
+- **Headless Turntable GIF Previews:** After assembling each master, the worker renders a 360-degree studio-lit turntable `.gif` via headless Blender (`--background`) and stores it immutably alongside the master in S3 (`{asset}_master_vXXX_preview.gif`).
 - **External Dependencies & Asset Resolution:** Supports textures/UDIMs/sub-layers linked per version, self-contained `.usdz` packaging (`/resolve`), and pre-signed URL + SHA-256 manifests (`/resolve/manifest`) for DCCs and custom `ArResolver` plugins.
 
 ---
@@ -35,6 +36,10 @@ Client / DCC (Maya, Houdini, Unreal, usdview)
 - **Database:** PostgreSQL + `sqlalchemy[asyncio]` + `asyncpg` + Alembic
 - **Object Storage:** SeaweedFS (S3 API) via `boto3`
 - **Background Tasks:** Celery + Redis
+
+### System Dependencies
+- **Blender:** Headless 3D scene rendering
+- **FFmpeg:** Frame sequence to GIF encoding
 
 ---
 
@@ -84,6 +89,17 @@ LAYER_STRENGTH_ORDER=anim,cfx,rig,lookdev,model
 STUDIO_UP_AXIS=Y
 STUDIO_METERS_PER_UNIT=1.0
 STRICT_STAGE_METRICS=True
+
+# Preview Rendering (Blender Headless Turntable GIF)
+PREVIEW_ENABLED=True
+PREVIEW_STRICT=False
+BLENDER_EXECUTABLE=blender
+BLENDER_RENDER_ENGINE=BLENDER_EEVEE_NEXT
+BLENDER_TIMEOUT_SECONDS=180
+PREVIEW_RESOLUTION_X=512
+PREVIEW_RESOLUTION_Y=512
+PREVIEW_TURNTABLE_FRAMES=24
+PREVIEW_TURNTABLE_FPS=12
 ```
 
 ### 3. Install Dependencies & Apply Migrations
@@ -130,7 +146,8 @@ Interactive OpenAPI documentation is available at `http://localhost:8000/docs`.
 | `POST` | `/api/v1/assets/{asset_id}/departments/{department_name}/versions/{version_number}/dependencies` | Attach an external dependency (texture, UDIM, sub-layer) to an existing version. |
 | `PUT` | `/api/v1/assets/{asset_id}/departments/{department_name}/versions/{version_number}/review` | Append a dailies review entry (`In progress`, `Approved`, `Rejected`). Approving triggers master assembly build. |
 | `GET` | `/api/v1/assets/{asset_id}/resolve` | Download the latest approved master assembly packaged as a self-contained `.usdz` file. |
-| `GET` | `/api/v1/assets/{asset_id}/resolve/manifest` | Return pre-signed S3 URLs and SHA-256 checksums for the master, layers, and dependencies. |
+| `GET` | `/api/v1/assets/{asset_id}/resolve/manifest` | Return pre-signed S3 URLs and SHA-256 checksums for the master, layers, dependencies, and preview. |
+| `GET` | `/api/v1/assets/{asset_id}/preview` | Download the latest master turntable `.gif` preview. |
 
 ---
 
@@ -160,6 +177,9 @@ usd-ams-api/
 │   │   ├── connection.py    # Async SQLAlchemy engine & session manager
 │   │   ├── models.py        # Asset, Department, Version, Review, AssetDependency, MasterAssembly
 │   │   └── repository.py    # Database queries & locking helpers
+│   ├── preview/
+│   │   ├── blender_script.py  # Headless bpy script for 3-point lighting & turntable frames
+│   │   └── renderer.py        # PreviewRendererProtocol & BlenderPreviewRenderer (.gif)
 │   ├── storage/
 │   │   ├── client.py        # Boto3 / SeaweedFS S3 implementation
 │   │   └── storage.py       # StorageClientProtocol interface
@@ -177,3 +197,11 @@ usd-ams-api/
 ├── pyproject.toml           # Project metadata, dependencies, and tool config
 └── server.py                # FastAPI entrypoint & lifespan management
 ```
+
+## Example Output
+
+Using the files included in `data/` (`cube_model.usda` and `cube_rig.usda`), the API automatically generates this animation:
+
+* **Master file:** [`output/cube_master_v001.usda`](output/cube_master_v001.usda)
+* **Preview:** 
+![Animation generated with Blender](output/cube_master_v001_preview.gif)

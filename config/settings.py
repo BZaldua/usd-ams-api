@@ -60,6 +60,25 @@ class Settings:
         "true",
         "1",
     )
+
+    # Preview rendering (Blender headless turntable GIF)
+    PREVIEW_ENABLED: bool = os.getenv("PREVIEW_ENABLED", "True").lower() in (
+        "true",
+        "1",
+    )
+    PREVIEW_STRICT: bool = os.getenv("PREVIEW_STRICT", "False").lower() in (
+        "true",
+        "1",
+    )
+    BLENDER_EXECUTABLE: str = os.getenv("BLENDER_EXECUTABLE", "blender")
+    BLENDER_RENDER_ENGINE: str = os.getenv(
+        "BLENDER_RENDER_ENGINE", "BLENDER_EEVEE_NEXT"
+    )
+    BLENDER_TIMEOUT_SECONDS: int = int(os.getenv("BLENDER_TIMEOUT_SECONDS", "180"))
+    PREVIEW_RESOLUTION_X: int = int(os.getenv("PREVIEW_RESOLUTION_X", "512"))
+    PREVIEW_RESOLUTION_Y: int = int(os.getenv("PREVIEW_RESOLUTION_Y", "512"))
+    PREVIEW_TURNTABLE_FRAMES: int = int(os.getenv("PREVIEW_TURNTABLE_FRAMES", "24"))
+    PREVIEW_TURNTABLE_FPS: int = int(os.getenv("PREVIEW_TURNTABLE_FPS", "12"))
     ALLOWED_DEPENDENCY_EXTENSIONS: set[str] = {
         ".exr",
         ".tx",
