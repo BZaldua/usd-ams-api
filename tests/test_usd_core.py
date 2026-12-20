@@ -10,7 +10,7 @@ RESOURCES_DIR = Path(__file__).resolve().parent.parent / "resources"
 
 
 def test_extract_metadata_and_sanity_check_valid_asset():
-    valid_file = str(RESOURCES_DIR / "mesa_madera.usda")
+    valid_file = str(RESOURCES_DIR / "cube_model.usda")
     meta = UsdCore.extract_metadata(valid_file)
     assert meta["usd_format"] == "usda"
     assert meta["up_axis"] == "Y"
@@ -70,7 +70,7 @@ def test_sanity_check_rejects_studio_metric_mismatch(tmp_path: Path):
 
 def test_add_metadata_preserves_existing_dcc_layer_data(tmp_path: Path):
     usd_copy = tmp_path / "asset.usda"
-    shutil.copy(RESOURCES_DIR / "mesa_madera.usda", usd_copy)
+    shutil.copy(RESOURCES_DIR / "cube_model.usda", usd_copy)
 
     layer = Sdf.Layer.FindOrOpen(str(usd_copy))
     layer.customLayerData = {"dcc": "maya_2026", "fps": 24}
@@ -94,14 +94,14 @@ def test_create_master_component_assembly_and_usdz_packaging(tmp_path: Path):
     model_dir.mkdir()
     rig_dir.mkdir()
 
-    shutil.copy(RESOURCES_DIR / "mesa_madera.usda", model_dir / "mesa_madera_model_v001.usda")
-    shutil.copy(RESOURCES_DIR / "mesa_madera.usda", rig_dir / "mesa_madera_rig_v001.usda")
+    shutil.copy(RESOURCES_DIR / "cube_model.usda", model_dir / "cube_model_model_v001.usda")
+    shutil.copy(RESOURCES_DIR / "cube_model.usda", rig_dir / "cube_model_rig_v001.usda")
 
     master_path = UsdCore.create_master(
-        asset_name="mesa_madera",
+        asset_name="cube_model",
         components={
-            "model": "assets/mesa_madera/model/mesa_madera_model_v001.usda",
-            "rig": "assets/mesa_madera/rig/mesa_madera_rig_v001.usda",
+            "model": "assets/cube_model/model/cube_model_model_v001.usda",
+            "rig": "assets/cube_model/rig/cube_model_rig_v001.usda",
         },
         output_dir=str(tmp_path),
         master_version_str="v001",
@@ -111,22 +111,22 @@ def test_create_master_component_assembly_and_usdz_packaging(tmp_path: Path):
 
     deps = UsdCore.extract_master_dependencies(master_path)
     assert deps == [
-        "./rig/mesa_madera_rig_v001.usda",
-        "./model/mesa_madera_model_v001.usda",
+        "./rig/cube_model_rig_v001.usda",
+        "./model/cube_model_model_v001.usda",
     ]
 
     # Verify LoadNone keeps stage valid with component ModelAPI metadata
     stage = Usd.Stage.Open(master_path, Usd.Stage.LoadNone)
     default_prim = stage.GetDefaultPrim()
     assert default_prim.IsValid()
-    assert default_prim.GetName() == "mesa_madera"
+    assert default_prim.GetName() == "cube_model"
     model_api = Usd.ModelAPI(default_prim)
     assert model_api.GetKind() == Kind.Tokens.component
 
-    # Package as USDZ and verify composed geometry resolves under /mesa_madera
-    usdz_path = str(tmp_path / "mesa_madera.usdz")
+    # Package as USDZ and verify composed geometry resolves under /cube_model
+    usdz_path = str(tmp_path / "cube_model.usdz")
     UsdCore.create_usdz_package(master_path, usdz_path)
     usdz_stage = Usd.Stage.Open(usdz_path)
     prim_paths = [str(p.GetPath()) for p in usdz_stage.Traverse()]
-    assert "/mesa_madera/Tablero" in prim_paths
-    assert "/mesa_madera/Patas/Pata_FI" in prim_paths
+    assert "/cube_model/Tablero" in prim_paths
+    assert "/cube_model/Patas/Pata_FI" in prim_paths

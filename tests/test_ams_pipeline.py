@@ -65,11 +65,11 @@ async def test_save_asset_conflict_raises_409_equivalent():
     storage = InMemoryStorageClient()
     ams = UsdAMS(session, storage)
     ams.repo.get_asset_by_name = AsyncMock(
-        return_value=Asset(id=1, name="mesa_madera", asset_type="prop")
+        return_value=Asset(id=1, name="cube_model", asset_type="prop")
     )
 
     with pytest.raises(AssetConflictError):
-        await ams.save_asset("mesa_madera", "character")
+        await ams.save_asset("cube_model", "character")
 
 
 @pytest.mark.asyncio
@@ -79,13 +79,13 @@ async def test_publish_version_compensates_storage_on_db_commit_failure(tmp_path
     storage = InMemoryStorageClient()
     ams = UsdAMS(session, storage)
 
-    asset = Asset(id=1, name="mesa_madera", asset_type="prop")
+    asset = Asset(id=1, name="cube_model", asset_type="prop")
     dept = Department(id=10, asset_id=1, name="model")
     ams.get_or_create_department = AsyncMock(return_value=dept)
     ams.repo.get_latest_version = AsyncMock(return_value=None)
 
     usd_copy = tmp_path / "mesa.usda"
-    shutil.copy(RESOURCES_DIR / "mesa_madera.usda", usd_copy)
+    shutil.copy(RESOURCES_DIR / "cube_model.usda", usd_copy)
 
     dep_file = tmp_path / "wood.png"
     dep_file.write_bytes(b"fake-png-bytes")
@@ -110,13 +110,13 @@ async def test_review_dailies_history_and_celery_trigger_on_approval(monkeypatch
     storage = InMemoryStorageClient()
     ams = UsdAMS(session, storage)
 
-    asset = Asset(id=1, name="mesa_madera", asset_type="prop")
+    asset = Asset(id=1, name="cube_model", asset_type="prop")
     dept = Department(id=10, asset_id=1, name="model")
     version = Version(
         id=100,
         department_id=10,
         version_number=1,
-        storage_key="assets/mesa_madera/model/mesa_madera_model_v001.usda",
+        storage_key="assets/cube_model/model/cube_model_model_v001.usda",
         usd_format="usda",
         up_axis="Y",
         meters_per_unit=1.0,
@@ -167,15 +167,15 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
 
     ams = UsdAMS(session, storage, preview_renderer=FakePreviewRenderer())
 
-    model_key = "assets/mesa_madera/model/mesa_madera_model_v001.usda"
-    rig_key = "assets/mesa_madera/rig/mesa_madera_rig_v001.usda"
-    dep_key = "assets/mesa_madera/model/dependencies/v001/textures/wood.png"
+    model_key = "assets/cube_model/model/cube_model_model_v001.usda"
+    rig_key = "assets/cube_model/rig/cube_model_rig_v001.usda"
+    dep_key = "assets/cube_model/model/dependencies/v001/textures/wood.png"
 
-    storage.objects[model_key] = (RESOURCES_DIR / "mesa_madera.usda").read_bytes()
-    storage.objects[rig_key] = (RESOURCES_DIR / "mesa_madera.usda").read_bytes()
+    storage.objects[model_key] = (RESOURCES_DIR / "cube_model.usda").read_bytes()
+    storage.objects[rig_key] = (RESOURCES_DIR / "cube_model.usda").read_bytes()
     storage.objects[dep_key] = b"pngdata"
 
-    asset = Asset(id=1, name="mesa_madera", asset_type="prop")
+    asset = Asset(id=1, name="cube_model", asset_type="prop")
     model_ver = Version(
         id=1,
         department_id=1,
@@ -219,8 +219,8 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
     ams.repo.get_dependencies_by_storage_keys = AsyncMock(return_value=[dep_record])
 
     master_key = await ams.build_master_usd(1)
-    preview_key = "assets/mesa_madera/mesa_madera_master_v001_preview.gif"
-    assert master_key == "assets/mesa_madera/mesa_madera_master_v001.usda"
+    preview_key = "assets/cube_model/cube_model_master_v001_preview.gif"
+    assert master_key == "assets/cube_model/cube_model_master_v001.usda"
     assert master_key in storage.objects
     assert preview_key in storage.objects
     assert storage.objects[preview_key] == b"GIF89a-turntable"
@@ -327,7 +327,7 @@ async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
     storage = InMemoryStorageClient()
     ams = UsdAMS(session, storage)
 
-    asset = Asset(id=1, name="mesa_madera", asset_type="prop")
+    asset = Asset(id=1, name="cube_model", asset_type="prop")
     dept = Department(id=20, asset_id=1, name="lookdev")
     ams.repo.get_asset_by_id = AsyncMock(return_value=asset)
     ams.get_or_create_department = AsyncMock(return_value=dept)
@@ -339,7 +339,7 @@ async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
         return SimpleNamespace(
             id=1,
             version_number=1,
-            storage_key="assets/mesa_madera/lookdev/mesa_madera_lookdev_v001.usda",
+            storage_key="assets/cube_model/lookdev/cube_model_lookdev_v001.usda",
             usd_format="usda",
             up_axis="Y",
             meters_per_unit=1.0,
@@ -359,7 +359,7 @@ async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
                 SimpleNamespace(
                     id=1,
                     relative_path="textures/wood.png",
-                    storage_key="assets/mesa_madera/lookdev/dependencies/v001/textures/wood.png",
+                    storage_key="assets/cube_model/lookdev/dependencies/v001/textures/wood.png",
                     checksum_sha256="texsha",
                     size_bytes=8,
                     created_at=now,
@@ -395,7 +395,7 @@ async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
             assert body["version_number"] == 1
             assert body["dependencies"][0]["relative_path"] == "textures/wood.png"
             assert (
-                "assets/mesa_madera/lookdev/dependencies/v001/textures/wood.png"
+                "assets/cube_model/lookdev/dependencies/v001/textures/wood.png"
                 in storage.objects
             )
     finally:
