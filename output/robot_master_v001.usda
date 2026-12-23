@@ -1,0 +1,23 @@
+#usda 1.0
+(
+    defaultPrim = "robot"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "robot" (
+    assetInfo = {
+        asset identifier = @./robot_master_v001.usda@
+        string name = "robot"
+        string version = "v001"
+    }
+    kind = "component"
+    prepend payload = @./model/robot_model_v001.usda@
+    prepend references = [
+        @./rig/robot_rig_v001.usda@,
+        @./lookdev/robot_lookdev_v001.usda@
+    ]
+)
+{
+}
+

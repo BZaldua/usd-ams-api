@@ -1,0 +1,23 @@
+#usda 1.0
+(
+    doc = "Archivo sintacticamente perfecto pero semanticamente invalido para UsdValidation"
+    metersPerUnit = 0.01
+    upAxis = "Y"
+)
+
+# ERROR 1: Tipo de esquema completamente inexistente.
+# El parser lo lee como texto correcto (un prim generico), pero UsdValidation 
+# detectará que "TipoDeEsquemaFalso" no está registrado en el sistema de OpenUSD.
+def TipoDeEsquemaFalso "MiPrimDefectuoso"
+{
+}
+
+# ERROR 2: Atributo con nombre e identificador correctos para el parser,
+# pero con un valor que viola las reglas semánticas de validación por defecto.
+def Xform "Mundo"
+{
+    # El tipo token[] y el valor son correctos para el parser de texto.
+    # Sin embargo, UsdValidation (la suite por defecto) validará el orden de xformOp 
+    # y detectará que "xformOp:translate" no existe en este Prim, generando un fallo semántico.
+    token[] xformOpOrder = ["xformOp:translate"]
+}

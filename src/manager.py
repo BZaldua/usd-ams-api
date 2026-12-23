@@ -26,11 +26,13 @@ from src.exceptions import (
     AssetNotFoundError,
     DepartmentNotFoundError,
     MasterFileNotFoundError,
+    PreviewNotFoundError,
     ReviewStatusChangeNotAllowedError,
     StorageFileNotFoundError,
     UsdValidationError,
     VersionsNotFoundError,
 )
+from src.preview import PreviewRendererProtocol
 from src.storage.paths import AssetStoragePaths, sanitize_relative_path
 from src.storage.storage import StorageClientProtocol
 from src.usd.core import UsdCore
@@ -47,10 +49,16 @@ _ALLOWED_REVIEW_TRANSITIONS: dict[str, set[str]] = {
 class UsdAMS:
     """Main Facade orchestrating Database, Object Storage, and OpenUSD integrations."""
 
-    def __init__(self, session: AsyncSession, storage_client: StorageClientProtocol):
-        """Inject the active request-scoped database session and storage client."""
+    def __init__(
+        self,
+        session: AsyncSession,
+        storage_client: StorageClientProtocol,
+        preview_renderer: PreviewRendererProtocol | None = None,
+    ):
+        """Inject the active request-scoped DB session, storage client, and optional preview renderer."""
         self.session = session
         self.storage = storage_client
+        self.preview_renderer = preview_renderer
         self.repo = AssetRepository(session)
 
     # ------------------------------------------------------------------
@@ -342,6 +350,15 @@ class UsdAMS:
             latest_master.storage_key,
             settings.PRESIGNED_URL_EXPIRY_SECONDS,
         )
+        preview_url = (
+            await asyncio.to_thread(
+                self.storage.generate_presigned_url,
+                latest_master.preview_storage_key,
+                settings.PRESIGNED_URL_EXPIRY_SECONDS,
+            )
+            if latest_master.preview_storage_key
+            else None
+        )
 
         return {
             "asset_id": asset.id,
@@ -350,12 +367,26 @@ class UsdAMS:
             "master_storage_key": latest_master.storage_key,
             "master_url": master_url,
             "master_checksum_sha256": latest_master.checksum_sha256,
+            "preview_storage_key": latest_master.preview_storage_key,
+            "preview_url": preview_url,
             "components": component_items,
             "dependencies": dep_items,
         }
 
+    async def resolve_preview(self, asset: Asset, download_dir: str) -> str:
+        """Download the latest rendered turntable GIF preview for an asset."""
+        latest_master = await self.repo.get_latest_master_assembly(asset.id)
+        if not latest_master:
+            raise MasterFileNotFoundError(settings.MASTER_DEPENDENCIES)
+        if not latest_master.preview_storage_key:
+            raise PreviewNotFoundError(asset.name)
+
+        dest_path = Path(download_dir) / f"{asset.name}_{uuid.uuid4().hex}_preview.gif"
+        await self._download_required(latest_master.preview_storage_key, dest_path)
+        return str(dest_path)
+
     async def build_master_usd(self, asset_id: int) -> str | None:
-        """Build and persist an immutable versioned MasterAssembly from approved components."""
+        """Build an immutable MasterAssembly and render its turntable preview GIF."""
         if not await self.repo.exists_asset_with_departments(
             asset_id, settings.MASTER_DEPENDENCIES, approved_only=True
         ):
@@ -386,9 +417,10 @@ class UsdAMS:
             dept: ver.version_number for dept, ver in component_versions.items()
         }
 
-        uploaded_key: str | None = None
+        uploaded_keys: list[str] = []
         try:
             with tempfile.TemporaryDirectory() as tmp_dir:
+                tmp_path = Path(tmp_dir)
                 master_path = await asyncio.to_thread(
                     UsdCore.create_master,
                     asset.name,
@@ -405,23 +437,32 @@ class UsdAMS:
                     asset.name, os.path.basename(master_path)
                 )
                 await self._upload_immutable(master_path, object_key)
-                uploaded_key = object_key
+                uploaded_keys.append(object_key)
+
+                preview_key = await self._render_and_upload_master_preview(
+                    asset_name=asset.name,
+                    master_ver_str=master_ver_str,
+                    master_path=master_path,
+                    storage_routes=storage_routes,
+                    staging_dir=tmp_path,
+                    uploaded_keys=uploaded_keys,
+                )
 
             self.session.add(
                 MasterAssembly(
                     asset_id=asset.id,
                     version_number=next_master_num,
-                    storage_key=uploaded_key,
+                    storage_key=object_key,
+                    preview_storage_key=preview_key,
                     checksum_sha256=master_checksum,
                     component_versions=version_snapshot,
                 )
             )
             await self.session.commit()
-            return uploaded_key
+            return object_key
         except Exception:
             await self.session.rollback()
-            if uploaded_key:
-                await self._compensate_storage([uploaded_key])
+            await self._compensate_storage(uploaded_keys)
             raise
 
     # ------------------------------------------------------------------
@@ -531,6 +572,60 @@ class UsdAMS:
             component_keys.append(storage_key)
             await self._download_required(storage_key, staging_dir / clean_rel)
         return component_keys
+
+    async def _render_and_upload_master_preview(
+        self,
+        asset_name: str,
+        master_ver_str: str,
+        master_path: str,
+        storage_routes: dict[str, str],
+        staging_dir: Path,
+        uploaded_keys: list[str],
+    ) -> str | None:
+        if not self.preview_renderer or not settings.PREVIEW_ENABLED:
+            return None
+
+        try:
+            asset_prefix = AssetStoragePaths.asset_prefix(asset_name)
+            component_keys: list[str] = []
+            for storage_key in storage_routes.values():
+                rel_key = (
+                    storage_key[len(asset_prefix) :]
+                    if storage_key.startswith(asset_prefix)
+                    else os.path.basename(storage_key)
+                )
+                await self._download_required(storage_key, staging_dir / rel_key)
+                component_keys.append(storage_key)
+
+            await self._download_component_dependencies(
+                asset_name, component_keys, staging_dir
+            )
+
+            preview_gif_path = (
+                staging_dir / f"{asset_name}_master_{master_ver_str}_preview.gif"
+            )
+            await asyncio.to_thread(
+                self.preview_renderer.render_turntable,
+                master_path,
+                str(preview_gif_path),
+            )
+
+            preview_key = AssetStoragePaths.master_preview_key(
+                asset_name, master_ver_str
+            )
+            await self._upload_immutable(str(preview_gif_path), preview_key)
+            uploaded_keys.append(preview_key)
+            return preview_key
+        except Exception as exc:
+            if settings.PREVIEW_STRICT:
+                raise
+            logger.warning(
+                "Master '%s' (%s) built without preview due to render error: %s",
+                asset_name,
+                master_ver_str,
+                exc,
+            )
+            return None
 
     async def _download_component_dependencies(
         self, asset_name: str, component_keys: list[str], staging_dir: Path

@@ -1,23 +1,31 @@
 import shutil
 from pathlib import Path
 
-from pxr import Kind, Sdf, Usd, UsdGeom, UsdShade
+import pytest
+from pxr import Kind, Sdf, Usd, UsdGeom, UsdShade, UsdSkel
 
 from src.exceptions import UsdValidationError
 from src.usd.core import UsdCore
 
 RESOURCES_DIR = Path(__file__).resolve().parent.parent / "resources"
+PORTFOLIO_ASSET_DIR = RESOURCES_DIR / "asset"
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
 
-def test_extract_metadata_and_sanity_check_valid_asset():
-    valid_file = str(RESOURCES_DIR / "mesa_madera.usda")
+def test_extract_metadata_and_sanity_check_valid_fixture():
+    valid_file = str(FIXTURES_DIR / "cube_model.usda")
     meta = UsdCore.extract_metadata(valid_file)
     assert meta["usd_format"] == "usda"
     assert meta["up_axis"] == "Y"
     assert meta["meters_per_unit"] == 1.0
 
-    errors = UsdCore.sanity_check(valid_file)
-    assert errors == []
+    assert UsdCore.sanity_check(valid_file) == []
+
+
+@pytest.mark.parametrize("dept_file", ["model.usda", "rig.usda", "lookdev.usda"])
+def test_portfolio_asset_layers_pass_sanity_check(dept_file: str):
+    layer_path = str(PORTFOLIO_ASSET_DIR / dept_file)
+    assert UsdCore.sanity_check(layer_path) == []
 
 
 def test_sanity_check_rejects_missing_default_prim():
@@ -70,20 +78,20 @@ def test_sanity_check_rejects_studio_metric_mismatch(tmp_path: Path):
 
 def test_add_metadata_preserves_existing_dcc_layer_data(tmp_path: Path):
     usd_copy = tmp_path / "asset.usda"
-    shutil.copy(RESOURCES_DIR / "mesa_madera.usda", usd_copy)
+    shutil.copy(FIXTURES_DIR / "cube_model.usda", usd_copy)
 
     layer = Sdf.Layer.FindOrOpen(str(usd_copy))
     layer.customLayerData = {"dcc": "maya_2026", "fps": 24}
     layer.comment = "Initial sculpt"
     layer.Save()
 
-    UsdCore.add_metadata(str(usd_copy), "v003", "BZaldua")
+    UsdCore.add_metadata(str(usd_copy), "v003", "John Doe")
 
     updated = Sdf.Layer.FindOrOpen(str(usd_copy))
     assert updated.customLayerData["dcc"] == "maya_2026"
     assert updated.customLayerData["fps"] == 24
     assert updated.customLayerData["version"] == "v003"
-    assert updated.customLayerData["author"] == "BZaldua"
+    assert updated.customLayerData["author"] == "John Doe"
     assert "Initial sculpt" in updated.comment
     assert "Version: v003" in updated.comment
 
@@ -91,17 +99,22 @@ def test_add_metadata_preserves_existing_dcc_layer_data(tmp_path: Path):
 def test_create_master_component_assembly_and_usdz_packaging(tmp_path: Path):
     model_dir = tmp_path / "model"
     rig_dir = tmp_path / "rig"
+    lookdev_dir = tmp_path / "lookdev"
+    (lookdev_dir / "textures").mkdir(parents=True)
     model_dir.mkdir()
     rig_dir.mkdir()
 
-    shutil.copy(RESOURCES_DIR / "mesa_madera.usda", model_dir / "mesa_madera_model_v001.usda")
-    shutil.copy(RESOURCES_DIR / "mesa_madera.usda", rig_dir / "mesa_madera_rig_v001.usda")
+    shutil.copy(FIXTURES_DIR / "cube_model.usda", model_dir / "cube_model_v001.usda")
+    shutil.copy(FIXTURES_DIR / "cube_rig.usda", rig_dir / "cube_rig_v001.usda")
+    shutil.copy(FIXTURES_DIR / "cube_lookdev.usda", lookdev_dir / "cube_lookdev_v001.usda")
+    shutil.copy(FIXTURES_DIR / "textures" / "albedo.png", lookdev_dir / "textures" / "albedo.png")
 
     master_path = UsdCore.create_master(
-        asset_name="mesa_madera",
+        asset_name="cube",
         components={
-            "model": "assets/mesa_madera/model/mesa_madera_model_v001.usda",
-            "rig": "assets/mesa_madera/rig/mesa_madera_rig_v001.usda",
+            "model": "assets/cube/model/cube_model_v001.usda",
+            "rig": "assets/cube/rig/cube_rig_v001.usda",
+            "lookdev": "assets/cube/lookdev/cube_lookdev_v001.usda",
         },
         output_dir=str(tmp_path),
         master_version_str="v001",
@@ -111,22 +124,71 @@ def test_create_master_component_assembly_and_usdz_packaging(tmp_path: Path):
 
     deps = UsdCore.extract_master_dependencies(master_path)
     assert deps == [
-        "./rig/mesa_madera_rig_v001.usda",
-        "./model/mesa_madera_model_v001.usda",
+        "./rig/cube_rig_v001.usda",
+        "./lookdev/cube_lookdev_v001.usda",
+        "./model/cube_model_v001.usda",
     ]
 
     # Verify LoadNone keeps stage valid with component ModelAPI metadata
     stage = Usd.Stage.Open(master_path, Usd.Stage.LoadNone)
     default_prim = stage.GetDefaultPrim()
     assert default_prim.IsValid()
-    assert default_prim.GetName() == "mesa_madera"
-    model_api = Usd.ModelAPI(default_prim)
-    assert model_api.GetKind() == Kind.Tokens.component
+    assert default_prim.GetName() == "cube"
+    assert Usd.ModelAPI(default_prim).GetKind() == Kind.Tokens.component
 
-    # Package as USDZ and verify composed geometry resolves under /mesa_madera
-    usdz_path = str(tmp_path / "mesa_madera.usdz")
+    # Package as USDZ and verify composed model + rig + lookdev resolve under /cube
+    usdz_path = str(tmp_path / "cube.usdz")
     UsdCore.create_usdz_package(master_path, usdz_path)
     usdz_stage = Usd.Stage.Open(usdz_path)
     prim_paths = [str(p.GetPath()) for p in usdz_stage.Traverse()]
-    assert "/mesa_madera/Tablero" in prim_paths
-    assert "/mesa_madera/Patas/Pata_FI" in prim_paths
+    assert "/cube/Geom/Body_Geo" in prim_paths
+    assert "/cube/Rig_Skel" in prim_paths
+    assert "/cube/Materials/Cube_Mat" in prim_paths
+
+
+def test_portfolio_asset_full_composition_and_usdz_packaging(tmp_path: Path):
+    model_dir = tmp_path / "model"
+    rig_dir = tmp_path / "rig"
+    lookdev_dir = tmp_path / "lookdev"
+    (lookdev_dir / "textures").mkdir(parents=True)
+    model_dir.mkdir()
+    rig_dir.mkdir()
+
+    shutil.copy(PORTFOLIO_ASSET_DIR / "model.usda", model_dir / "hero_bot_model_v001.usda")
+    shutil.copy(PORTFOLIO_ASSET_DIR / "rig.usda", rig_dir / "hero_bot_rig_v001.usda")
+    shutil.copy(PORTFOLIO_ASSET_DIR / "lookdev.usda", lookdev_dir / "hero_bot_lookdev_v001.usda")
+    shutil.copy(
+        PORTFOLIO_ASSET_DIR / "textures" / "albedo.png",
+        lookdev_dir / "textures" / "albedo.png",
+    )
+
+    master_path = UsdCore.create_master(
+        asset_name="hero_bot",
+        components={
+            "model": "assets/hero_bot/model/hero_bot_model_v001.usda",
+            "rig": "assets/hero_bot/rig/hero_bot_rig_v001.usda",
+            "lookdev": "assets/hero_bot/lookdev/hero_bot_lookdev_v001.usda",
+        },
+        output_dir=str(tmp_path),
+        master_version_str="v001",
+    )
+
+    usdz_path = str(tmp_path / "hero_bot.usdz")
+    UsdCore.create_usdz_package(master_path, usdz_path)
+
+    composed = Usd.Stage.Open(usdz_path)
+    prim_paths = {str(p.GetPath()) for p in composed.Traverse()}
+    assert "/hero_bot/Geom/Base_Geo" in prim_paths
+    assert "/hero_bot/Geom/Body_Geo" in prim_paths
+    assert "/hero_bot/Geom/Head_Geo" in prim_paths
+    assert "/hero_bot/Geom/Shoulder_L_Geo" in prim_paths
+    assert "/hero_bot/Geom/Shoulder_R_Geo" in prim_paths
+    assert "/hero_bot/Geom/Antenna_Geo" in prim_paths
+    assert "/hero_bot/Materials/Robot_Mat/AlbedoTex" in prim_paths
+
+    skel = UsdSkel.Skeleton.Get(composed, "/hero_bot/Rig_Skel")
+    assert skel.GetJointsAttr().Get() == [
+        "Root_Jnt",
+        "Root_Jnt/Torso_Jnt",
+        "Root_Jnt/Torso_Jnt/Head_Jnt",
+    ]

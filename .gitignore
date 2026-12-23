@@ -57,3 +57,5 @@ htmlcov/
 .docker_data/
 .ams-cache/
 **/*.usd*
+!resources/**/*.usd*
+!output/**/*.usd*

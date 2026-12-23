@@ -288,3 +288,22 @@ async def resolve_asset_manifest(
     """Return pre-signed URLs and SHA-256 checksums for DCC / ArResolver consumption."""
     asset = await manager.get_asset(asset_id)
     return await manager.resolve_asset_manifest(asset)
+
+
+@router.get(
+    "/assets/{asset_id}/preview",
+    response_class=FileResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_asset_preview(asset_id: int, manager: UsdAMS = Depends(get_usd_ams)):
+    """Download the latest turntable GIF preview generated for an asset's master."""
+    asset = await manager.get_asset(asset_id)
+    cache_dir = str(settings.ensure_workspace_cache())
+    preview_local_file = await manager.resolve_preview(asset, cache_dir)
+
+    return FileResponse(
+        path=preview_local_file,
+        filename=f"{asset.name}_preview.gif",
+        media_type="image/gif",
+        background=BackgroundTask(_remove_file_if_exists, preview_local_file),
+    )
