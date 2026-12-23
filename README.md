@@ -151,12 +151,35 @@ Interactive OpenAPI documentation is available at `http://localhost:8000/docs`.
 
 ---
 
+## Sample Assets & Test Fixtures
+
+### Portfolio Low-Poly Asset (`resources/asset/`)
+A ready-to-publish stylized low-poly robot (`AssetRoot`) across three OpenUSD departments plus a procedural texture atlas:
+* `resources/asset/model.usda` — Multi-part low-poly mesh (`Base_Geo`, `Body_Geo`, `Shoulder_L_Geo`, `Shoulder_R_Geo`, `Head_Geo`, `Antenna_Geo`) with `faceVarying` `primvars:st` UVs.
+* `resources/asset/rig.usda` — Hierarchical `UsdSkel` rig (`Root_Jnt` → `Torso_Jnt` → `Head_Jnt`) bound via `SkelBindingAPI`.
+* `resources/asset/lookdev.usda` — `UsdPreviewSurface` + `UsdUVTexture` material (`Robot_Mat`) referencing `@./textures/albedo.png@` via `MaterialBindingAPI`.
+* `resources/asset/textures/albedo.png` — 256×256 stylized UV texture atlas.
+* `resources/invalid.usda` — Intentionally malformed layer for sanity-check rejection tests.
+
+### Minimalist Unit Test Fixtures (`tests/fixtures/`)
+Lightweight 8-vertex cube layers (`cube_model.usda`, `cube_rig.usda`, `cube_lookdev.usda`, and `textures/albedo.png`) used for fast unit and pipeline testing.
+
+---
+
 ## Running Tests
 
-Run the automated test suite (OpenUSD validation/packaging tests and API/pipeline unit tests):
+Run the full automated test suite (OpenUSD validation/packaging, preview renderer, and FastAPI/pipeline unit tests):
 
 ```bash
 python -m pytest -v
+```
+
+Run targeted test modules:
+
+```bash
+python -m pytest tests/test_usd_core.py -v
+python -m pytest tests/test_ams_pipeline.py -v
+python -m pytest tests/test_preview_renderer.py -v
 ```
 
 ---
@@ -169,7 +192,13 @@ usd-ams-api/
 │   └── settings.py          # Environment-driven configuration & studio USD standards
 ├── migrations/              # Alembic database migrations
 ├── output/                  # Example output
-├── resources/               # Sample valid and invalid .usda files for testing
+├── resources/               # Portfolio low-poly USD asset (model, rig, lookdev, texture) & invalid sample
+│   ├── asset/
+│   │   ├── model.usda
+│   │   ├── rig.usda
+│   │   ├── lookdev.usda
+│   │   └── textures/albedo.png
+│   └── invalid.usda
 ├── src/
 │   ├── api/
 │   │   ├── router.py        # FastAPI endpoints
@@ -193,7 +222,11 @@ usd-ams-api/
 │   ├── exception_handler.py # Global & domain HTTP exception handlers
 │   ├── exceptions.py        # Domain exception definitions
 │   └── manager.py           # UsdAMS orchestration facade
-├── tests/                   # Automated pytest suite
+├── tests/                   # Automated pytest suite & minimalist USD fixtures
+│   ├── fixtures/            # Minimalist cube_model, cube_rig, cube_lookdev, and albedo texture
+│   ├── test_ams_pipeline.py
+│   ├── test_preview_renderer.py
+│   └── test_usd_core.py
 ├── docker-compose.yaml      # Local Postgres, SeaweedFS, and Redis stack
 ├── pyproject.toml           # Project metadata, dependencies, and tool config
 └── server.py                # FastAPI entrypoint & lifespan management
@@ -201,8 +234,8 @@ usd-ams-api/
 
 ## Example Output
 
-Using the files included in `resources/` (`cube_model.usda` and `cube_rig.usda`), the API automatically generates this animation:
+Using the files included in `resources/assets/`, the API automatically generates this animation:
 
-* **Master file:** [`output/cube_master_v001.usda`](output/cube_master_v001.usda)
+* **Master file:** [output/robot_master_v001.usda](output/robot_master_v001.usda)
 * **Preview:** <br/>
-![Animation generated with Blender](output/cube_master_v001_preview.gif)
+![Animation generated with Blender](output/robot_master_v001_preview.gif)
