@@ -21,6 +21,8 @@ from src.exceptions import AssetConflictError, ReviewStatusChangeNotAllowedError
 from src.manager import UsdAMS
 
 RESOURCES_DIR = Path(__file__).resolve().parent.parent / "resources"
+PORTFOLIO_ASSET_DIR = RESOURCES_DIR / "asset"
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
 
 class InMemoryStorageClient:
@@ -84,11 +86,11 @@ async def test_publish_version_compensates_storage_on_db_commit_failure(tmp_path
     ams.get_or_create_department = AsyncMock(return_value=dept)
     ams.repo.get_latest_version = AsyncMock(return_value=None)
 
-    usd_copy = tmp_path / "mesa.usda"
-    shutil.copy(RESOURCES_DIR / "cube_model.usda", usd_copy)
+    usd_copy = tmp_path / "cube_model.usda"
+    shutil.copy(FIXTURES_DIR / "cube_model.usda", usd_copy)
 
-    dep_file = tmp_path / "wood.png"
-    dep_file.write_bytes(b"fake-png-bytes")
+    dep_file = tmp_path / "albedo.png"
+    shutil.copy(FIXTURES_DIR / "textures" / "albedo.png", dep_file)
 
     with pytest.raises(RuntimeError, match="DB connection lost"):
         await ams.publish_version(
@@ -97,7 +99,7 @@ async def test_publish_version_compensates_storage_on_db_commit_failure(tmp_path
             local_usd_path=str(usd_copy),
             author="John Doe",
             comment="Initial model",
-            dependency_files=[("textures/wood.png", str(dep_file), 14)],
+            dependency_files=[("textures/albedo.png", str(dep_file), dep_file.stat().st_size)],
         )
 
     assert storage.objects == {}
@@ -167,15 +169,17 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
 
     ams = UsdAMS(session, storage, preview_renderer=FakePreviewRenderer())
 
-    model_key = "assets/cube_model/model/cube_model_model_v001.usda"
-    rig_key = "assets/cube_model/rig/cube_model_rig_v001.usda"
-    dep_key = "assets/cube_model/model/dependencies/v001/textures/wood.png"
+    model_key = "assets/cube/model/cube_model_v001.usda"
+    rig_key = "assets/cube/rig/cube_rig_v001.usda"
+    lookdev_key = "assets/cube/lookdev/cube_lookdev_v001.usda"
+    dep_key = "assets/cube/lookdev/dependencies/v001/textures/albedo.png"
 
-    storage.objects[model_key] = (RESOURCES_DIR / "cube_model.usda").read_bytes()
-    storage.objects[rig_key] = (RESOURCES_DIR / "cube_model.usda").read_bytes()
-    storage.objects[dep_key] = b"pngdata"
+    storage.objects[model_key] = (FIXTURES_DIR / "cube_model.usda").read_bytes()
+    storage.objects[rig_key] = (FIXTURES_DIR / "cube_rig.usda").read_bytes()
+    storage.objects[lookdev_key] = (FIXTURES_DIR / "cube_lookdev.usda").read_bytes()
+    storage.objects[dep_key] = (FIXTURES_DIR / "textures" / "albedo.png").read_bytes()
 
-    asset = Asset(id=1, name="cube_model", asset_type="prop")
+    asset = Asset(id=1, name="cube", asset_type="prop")
     model_ver = Version(
         id=1,
         department_id=1,
@@ -200,27 +204,39 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
         author="B",
         review_status="Approved",
     )
+    lookdev_ver = Version(
+        id=3,
+        department_id=3,
+        version_number=1,
+        storage_key=lookdev_key,
+        usd_format="usda",
+        up_axis="Y",
+        meters_per_unit=1.0,
+        checksum_sha256="sha_l",
+        author="C",
+        review_status="Approved",
+    )
 
     dep_record = AssetDependency(
         id=1,
-        version_id=1,
-        relative_path="textures/wood.png",
+        version_id=3,
+        relative_path="textures/albedo.png",
         storage_key=dep_key,
         checksum_sha256="sha_tex",
-        size_bytes=7,
+        size_bytes=len(storage.objects[dep_key]),
     )
 
     ams.repo.exists_asset_with_departments = AsyncMock(return_value=True)
     ams.repo.get_asset_by_id = AsyncMock(return_value=asset)
     ams.repo.get_latest_component_versions_by_asset = AsyncMock(
-        return_value={"model": model_ver, "rig": rig_ver}
+        return_value={"model": model_ver, "rig": rig_ver, "lookdev": lookdev_ver}
     )
     ams.repo.get_next_master_version_number = AsyncMock(return_value=1)
     ams.repo.get_dependencies_by_storage_keys = AsyncMock(return_value=[dep_record])
 
     master_key = await ams.build_master_usd(1)
-    preview_key = "assets/cube_model/cube_model_master_v001_preview.gif"
-    assert master_key == "assets/cube_model/cube_model_master_v001.usda"
+    preview_key = "assets/cube/cube_master_v001_preview.gif"
+    assert master_key == "assets/cube/cube_master_v001.usda"
     assert master_key in storage.objects
     assert preview_key in storage.objects
     assert storage.objects[preview_key] == b"GIF89a-turntable"
@@ -232,11 +248,11 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
         storage_key=master_key,
         preview_storage_key=preview_key,
         checksum_sha256="sha_master",
-        component_versions={"model": 1, "rig": 1},
+        component_versions={"model": 1, "rig": 1, "lookdev": 1},
     )
     ams.repo.get_latest_master_assembly = AsyncMock(return_value=master_record)
     ams.repo.get_checksums_by_storage_keys = AsyncMock(
-        return_value={model_key: "sha_m", rig_key: "sha_r"}
+        return_value={model_key: "sha_m", rig_key: "sha_r", lookdev_key: "sha_l"}
     )
 
     usdz_path = await ams.resolve_asset(asset, str(tmp_path))
@@ -248,9 +264,9 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
     assert manifest["master_storage_key"] == master_key
     assert manifest["preview_storage_key"] == preview_key
     assert manifest["preview_url"].startswith("https://storage.local/ams/")
-    assert len(manifest["components"]) == 2
-    assert {c["checksum_sha256"] for c in manifest["components"]} == {"sha_m", "sha_r"}
-    assert manifest["dependencies"][0]["relative_path"] == "textures/wood.png"
+    assert len(manifest["components"]) == 3
+    assert {c["checksum_sha256"] for c in manifest["components"]} == {"sha_m", "sha_r", "sha_l"}
+    assert manifest["dependencies"][0]["relative_path"] == "textures/albedo.png"
 
     downloaded_preview = await ams.resolve_preview(asset, str(tmp_path))
     assert Path(downloaded_preview).read_bytes() == b"GIF89a-turntable"
@@ -305,29 +321,15 @@ async def test_api_endpoints_create_conflict_and_manifest():
 
 
 @pytest.mark.asyncio
-async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
-    tmp_path: Path,
-):
-    from pxr import Sdf, Usd, UsdGeom, UsdShade
-
-    usd_path = tmp_path / "lookdev.usda"
-    stage = Usd.Stage.CreateNew(str(usd_path))
-    UsdGeom.SetStageUpAxis(stage, "Y")
-    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
-    root = stage.DefinePrim("/MesaMadera", "Xform")
-    stage.SetDefaultPrim(root)
-    shader = UsdShade.Shader.Define(stage, "/MesaMadera/Mat/WoodTex")
-    shader.CreateIdAttr("UsdUVTexture")
-    shader.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
-        Sdf.AssetPath("./textures/wood.png")
-    )
-    stage.GetRootLayer().Save()
+async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check():
+    lookdev_bytes = (PORTFOLIO_ASSET_DIR / "lookdev.usda").read_bytes()
+    albedo_bytes = (PORTFOLIO_ASSET_DIR / "textures" / "albedo.png").read_bytes()
 
     session = _make_session_mock()
     storage = InMemoryStorageClient()
     ams = UsdAMS(session, storage)
 
-    asset = Asset(id=1, name="cube_model", asset_type="prop")
+    asset = Asset(id=1, name="hero_bot", asset_type="character")
     dept = Department(id=20, asset_id=1, name="lookdev")
     ams.repo.get_asset_by_id = AsyncMock(return_value=asset)
     ams.get_or_create_department = AsyncMock(return_value=dept)
@@ -339,13 +341,13 @@ async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
         return SimpleNamespace(
             id=1,
             version_number=1,
-            storage_key="assets/cube_model/lookdev/cube_model_lookdev_v001.usda",
+            storage_key="assets/hero_bot/lookdev/hero_bot_lookdev_v001.usda",
             usd_format="usda",
             up_axis="Y",
             meters_per_unit=1.0,
             checksum_sha256="abc",
             author="John Doe",
-            comment="Lookdev with texture",
+            comment="Portfolio lookdev with albedo texture",
             review_status="Pending",
             review=SimpleNamespace(
                 status="Pending", reviewer=None, comment=None, created_at=now
@@ -358,10 +360,10 @@ async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
             dependencies=[
                 SimpleNamespace(
                     id=1,
-                    relative_path="textures/wood.png",
-                    storage_key="assets/cube_model/lookdev/dependencies/v001/textures/wood.png",
+                    relative_path="textures/albedo.png",
+                    storage_key="assets/hero_bot/lookdev/dependencies/v001/textures/albedo.png",
                     checksum_sha256="texsha",
-                    size_bytes=8,
+                    size_bytes=len(albedo_bytes),
                     created_at=now,
                 )
             ],
@@ -382,20 +384,20 @@ async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
                 "/api/v1/assets/1/departments/lookdev/publish",
                 data={
                     "author": "John Doe",
-                    "comment": "Lookdev with texture",
-                    "dependency_paths": "textures/wood.png",
+                    "comment": "Portfolio lookdev with albedo texture",
+                    "dependency_paths": "textures/albedo.png",
                 },
                 files=[
-                    ("file", ("lookdev.usda", usd_path.read_bytes(), "text/plain")),
-                    ("dependencies", ("wood.png", b"pngbytes", "image/png")),
+                    ("file", ("lookdev.usda", lookdev_bytes, "text/plain")),
+                    ("dependencies", ("albedo.png", albedo_bytes, "image/png")),
                 ],
             )
             assert resp.status_code == 201, resp.text
             body = resp.json()
             assert body["version_number"] == 1
-            assert body["dependencies"][0]["relative_path"] == "textures/wood.png"
+            assert body["dependencies"][0]["relative_path"] == "textures/albedo.png"
             assert (
-                "assets/cube_model/lookdev/dependencies/v001/textures/wood.png"
+                "assets/hero_bot/lookdev/dependencies/v001/textures/albedo.png"
                 in storage.objects
             )
     finally:
