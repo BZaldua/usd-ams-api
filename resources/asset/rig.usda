@@ -1,0 +1,123 @@
+#usda 1.0
+(
+    defaultPrim = "AssetRoot"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+
+def SkelRoot "AssetRoot" (
+    kind = "component"
+)
+{
+    def Skeleton "Rig_Skel"
+    {
+        uniform token[] joints = [
+            "Root_Jnt",
+            "Root_Jnt/Torso_Jnt",
+            "Root_Jnt/Torso_Jnt/Head_Jnt"
+        ]
+        uniform matrix4d[] bindTransforms = [
+            ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ),
+            ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0.45, 0, 1) ),
+            ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1.28, 0, 1) )
+        ]
+        uniform matrix4d[] restTransforms = [
+            ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ),
+            ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0.45, 0, 1) ),
+            ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0.83, 0, 1) )
+        ]
+    }
+
+    over "Geom"
+    {
+        over "Base_Geo" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {
+            rel skel:skeleton = </AssetRoot/Rig_Skel>
+            int[] primvars:skel:jointIndices = [0, 0, 0, 0, 0, 0, 0, 0] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+            float[] primvars:skel:jointWeights = [1, 1, 1, 1, 1, 1, 1, 1] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+        }
+
+        over "Body_Geo" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {
+            rel skel:skeleton = </AssetRoot/Rig_Skel>
+            int[] primvars:skel:jointIndices = [1, 1, 1, 1, 1, 1, 1, 1] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+            float[] primvars:skel:jointWeights = [1, 1, 1, 1, 1, 1, 1, 1] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+        }
+
+        over "Shoulder_L_Geo" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {
+            rel skel:skeleton = </AssetRoot/Rig_Skel>
+            int[] primvars:skel:jointIndices = [1, 1, 1, 1, 1, 1, 1, 1] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+            float[] primvars:skel:jointWeights = [1, 1, 1, 1, 1, 1, 1, 1] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+        }
+
+        over "Shoulder_R_Geo" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {
+            rel skel:skeleton = </AssetRoot/Rig_Skel>
+            int[] primvars:skel:jointIndices = [1, 1, 1, 1, 1, 1, 1, 1] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+            float[] primvars:skel:jointWeights = [1, 1, 1, 1, 1, 1, 1, 1] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+        }
+
+        over "Head_Geo" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {
+            rel skel:skeleton = </AssetRoot/Rig_Skel>
+            int[] primvars:skel:jointIndices = [2, 2, 2, 2, 2, 2, 2, 2] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+            float[] primvars:skel:jointWeights = [1, 1, 1, 1, 1, 1, 1, 1] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+        }
+
+        over "Antenna_Geo" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {
+            rel skel:skeleton = </AssetRoot/Rig_Skel>
+            int[] primvars:skel:jointIndices = [2, 2, 2, 2, 2, 2, 2, 2] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+            float[] primvars:skel:jointWeights = [1, 1, 1, 1, 1, 1, 1, 1] (
+                elementSize = 1
+                interpolation = "vertex"
+            )
+        }
+    }
+}

@@ -1,7 +1,7 @@
 name: local-stack
 
 services:
-  postgres:
+  db:
     image: postgres:alpine
     ports:
       - "5432:5432"
@@ -9,7 +9,7 @@ services:
       POSTGRES_PASSWORD: password
       POSTGRES_DB: ams
 
-  fs:
+  objectStorage:
     image: chrislusf/seaweedfs:latest
     ports:
       - "9000:8333"
@@ -17,3 +17,8 @@ services:
       - AWS_ACCESS_KEY_ID=fsadmin
       - AWS_SECRET_ACCESS_KEY=fsadmin
     command: 'server -s3 -s3.port=8333 -dir=/data'
+
+  cache:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"

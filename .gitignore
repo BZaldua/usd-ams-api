@@ -55,5 +55,7 @@ htmlcov/
 # 🗄️ Database and storage
 # ==============================================================================
 .docker_data/
-postgres_data/
-fs_data/
+.ams-cache/
+**/*.usd*
+!resources/**/*.usd*
+!output/**/*.usd*
