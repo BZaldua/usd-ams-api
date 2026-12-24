@@ -3,9 +3,11 @@ from typing import Optional
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
@@ -191,5 +193,53 @@ class MasterAssembly(Base):
     __table_args__ = (
         UniqueConstraint(
             "asset_id", "version_number", name="uq_asset_master_version"
+        ),
+    )
+
+
+class AssetDependencyEdge(Base):
+    """Indexed directed edge between USD layers/assets for fast blast-radius queries."""
+
+    __tablename__ = "asset_dependency_edges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_asset_id: Mapped[int] = mapped_column(
+        ForeignKey("assets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_master_version: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, index=True
+    )
+    source_version_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("versions.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    source_storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    target_asset_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("assets.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    target_storage_key: Mapped[Optional[str]] = mapped_column(
+        String(512), nullable=True, index=True
+    )
+    authored_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    arc_type: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )  # sublayer, reference, payload, asset_attr
+    prim_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    is_resolved: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "source_storage_key",
+            "authored_path",
+            "arc_type",
+            "prim_path",
+            name="uq_source_dependency_edge",
+        ),
+        Index(
+            "ix_asset_dependency_edges_target_source",
+            "target_asset_id",
+            "source_asset_id",
         ),
     )

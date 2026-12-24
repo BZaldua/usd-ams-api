@@ -57,3 +57,37 @@ class AssetStoragePaths:
     def extract_department_folder(cls, asset_name: str, storage_key: str) -> str:
         stripped = storage_key.removeprefix(cls.asset_prefix(asset_name))
         return stripped.split("/", 1)[0] if "/" in stripped else ""
+
+    @classmethod
+    def parse_referenced_asset_name(
+        cls,
+        authored_path: str,
+        current_asset_name: str,
+        source_storage_key: str | None = None,
+    ) -> str | None:
+        """Extract a target asset name from cross-asset relative, storage, or ams:// URIs."""
+        normalized = authored_path.replace("\\", "/").strip()
+        if not normalized:
+            return None
+
+        candidate: str | None = None
+        if normalized.startswith("ams://assets/"):
+            rest = normalized.removeprefix("ams://assets/")
+            candidate = rest.split("/", 1)[0] if rest else None
+        elif normalized.startswith("assets/"):
+            rest = normalized.removeprefix("assets/")
+            candidate = rest.split("/", 1)[0] if rest else None
+        elif normalized.startswith("../"):
+            base_dir = (
+                posixpath.dirname(source_storage_key.replace("\\", "/"))
+                if source_storage_key
+                else cls.asset_prefix(current_asset_name)
+            )
+            resolved = posixpath.normpath(posixpath.join(base_dir, normalized))
+            if resolved.startswith("assets/"):
+                rest = resolved.removeprefix("assets/")
+                candidate = rest.split("/", 1)[0] if rest else None
+
+        if not candidate or candidate in (".", ".."):
+            return None
+        return candidate

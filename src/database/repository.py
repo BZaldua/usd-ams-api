@@ -1,10 +1,17 @@
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
-from sqlalchemy import Select, distinct, func, select
+from sqlalchemy import Select, distinct, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from .models import Asset, AssetDependency, Department, MasterAssembly, Version
+from .models import (
+    Asset,
+    AssetDependency,
+    AssetDependencyEdge,
+    Department,
+    MasterAssembly,
+    Version,
+)
 
 
 class AssetRepository:
@@ -269,3 +276,105 @@ class AssetRepository:
         )
         result = await self.session.execute(query)
         return {row.storage_key: row.checksum_sha256 for row in result.all()}
+
+    async def get_assets_by_names(self, names: List[str]) -> Dict[str, Asset]:
+        """Batch-fetch assets keyed by unique name."""
+        unique_names = sorted({name for name in names if name})
+        if not unique_names:
+            return {}
+        query = select(Asset).where(Asset.name.in_(unique_names))
+        result = await self.session.execute(query)
+        return {asset.name: asset for asset in result.scalars().all()}
+
+    async def add_dependency_edges(
+        self, edges: List[AssetDependencyEdge]
+    ) -> None:
+        """Stage deduplicated dependency edge records in the current session."""
+        if not edges:
+            return
+        self.session.add_all(edges)
+
+    async def get_master_versions_using_component(
+        self, asset_id: int, department_name: str, version_number: int
+    ) -> List[int]:
+        """Return MasterAssembly version numbers that embed a specific department version."""
+        query = (
+            select(MasterAssembly)
+            .where(MasterAssembly.asset_id == asset_id)
+            .order_by(MasterAssembly.version_number.asc())
+        )
+        result = await self.session.execute(query)
+        return [
+            master.version_number
+            for master in result.scalars().all()
+            if master.component_versions.get(department_name) == version_number
+        ]
+
+    async def get_reverse_impacted_assets(
+        self, target_asset_id: int
+    ) -> List[Dict[str, Any]]:
+        """
+        Compute direct and transitive downstream assets/scenes affected by updating
+        target_asset_id using a cycle-safe PostgreSQL recursive CTE.
+        """
+        stmt = text(
+            """
+            WITH RECURSIVE impact_tree AS (
+                SELECT
+                    e.source_asset_id AS asset_id,
+                    e.source_master_version AS master_version,
+                    1 AS depth,
+                    ARRAY[:target_asset_id, e.source_asset_id] AS path_ids
+                FROM asset_dependency_edges e
+                WHERE e.target_asset_id = :target_asset_id
+                  AND e.source_asset_id <> :target_asset_id
+                  AND e.is_resolved IS TRUE
+
+                UNION ALL
+
+                SELECT
+                    e.source_asset_id AS asset_id,
+                    e.source_master_version AS master_version,
+                    t.depth + 1 AS depth,
+                    t.path_ids || e.source_asset_id AS path_ids
+                FROM asset_dependency_edges e
+                INNER JOIN impact_tree t ON e.target_asset_id = t.asset_id
+                WHERE e.is_resolved IS TRUE
+                  AND NOT (e.source_asset_id = ANY(t.path_ids))
+            )
+            SELECT DISTINCT ON (a.id)
+                a.id AS asset_id,
+                a.name AS asset_name,
+                a.asset_type AS asset_type,
+                t.master_version,
+                t.depth,
+                t.path_ids
+            FROM impact_tree t
+            INNER JOIN assets a ON a.id = t.asset_id
+            ORDER BY a.id, t.depth ASC, t.master_version DESC NULLS LAST
+            """
+        )
+        result = await self.session.execute(stmt, {"target_asset_id": target_asset_id})
+        rows = result.mappings().all()
+
+        all_ids = {aid for row in rows for aid in row["path_ids"]}
+        name_map: Dict[int, str] = {}
+        if all_ids:
+            name_result = await self.session.execute(
+                select(Asset.id, Asset.name).where(Asset.id.in_(all_ids))
+            )
+            name_map = {row.id: row.name for row in name_result.all()}
+
+        return [
+            {
+                "asset_id": row["asset_id"],
+                "asset_name": row["asset_name"],
+                "asset_type": row["asset_type"],
+                "master_version": row["master_version"],
+                "depth": row["depth"],
+                "dependency_path": [
+                    name_map.get(aid, str(aid)) for aid in row["path_ids"]
+                ],
+            }
+            for row in rows
+        ]
