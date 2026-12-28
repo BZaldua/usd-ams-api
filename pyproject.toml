@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "usd-ams-api"
-version = "1.0.0"
+version = "1.1.0"
 description = "USD Asset Management System (AMS) API"
 readme = "README.md"
 requires-python = ">=3.10"
