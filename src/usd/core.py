@@ -3,6 +3,7 @@ import math
 import os
 import posixpath
 import re
+from pathlib import Path
 from typing import Any
 
 from pxr import Kind, Sdf, Tf, Usd, UsdGeom, UsdUtils, UsdValidation
@@ -162,6 +163,117 @@ def _check_non_portable_paths(stage: Usd.Stage) -> list[dict[str, Any]]:
     for prim in stage.TraverseAll():
         findings.extend(_check_prim_asset_paths(prim))
     return findings
+
+
+def _normalize_display_path(raw_path: str, staging_root: Path) -> str:
+    """Convert resolved local staging paths into portable POSIX relative paths."""
+    if not raw_path:
+        return raw_path
+
+    candidate = raw_path.replace("\\", "/")
+    root_str = str(staging_root.resolve()).replace("\\", "/")
+    try:
+        resolved = str(Path(raw_path).resolve()).replace("\\", "/")
+        if resolved.startswith(root_str + "/"):
+            return "./" + resolved[len(root_str) + 1 :]
+        if resolved == root_str:
+            return "."
+    except OSError:
+        pass
+
+    if candidate.startswith(root_str + "/"):
+        return "./" + candidate[len(root_str) + 1 :]
+    return candidate
+
+
+def _resolve_relative_to_layer(layer: Sdf.Layer, authored_path: str) -> str:
+    """Resolve an authored asset path against its introducing Sdf.Layer."""
+    if not authored_path:
+        return ""
+    return layer.ComputeAbsolutePath(authored_path) or authored_path
+
+
+def _extract_prim_spec_arcs(
+    layer: Sdf.Layer, prim_spec: Sdf.PrimSpec, arcs: list[dict[str, Any]]
+) -> None:
+    """Recursively collect references, payloads, and asset attributes from an Sdf.PrimSpec."""
+    prim_path = str(prim_spec.path)
+
+    for ref in _iter_list_op_items(prim_spec.referenceList):
+        if ref.assetPath:
+            arcs.append(
+                {
+                    "authored_path": ref.assetPath,
+                    "resolved_path": _resolve_relative_to_layer(layer, ref.assetPath),
+                    "arc_type": "reference",
+                    "prim_path": prim_path,
+                }
+            )
+
+    for payload in _iter_list_op_items(prim_spec.payloadList):
+        if payload.assetPath:
+            arcs.append(
+                {
+                    "authored_path": payload.assetPath,
+                    "resolved_path": _resolve_relative_to_layer(
+                        layer, payload.assetPath
+                    ),
+                    "arc_type": "payload",
+                    "prim_path": prim_path,
+                }
+            )
+
+    for prop in prim_spec.properties:
+        if not isinstance(prop, Sdf.AttributeSpec):
+            continue
+        if prop.typeName not in (
+            Sdf.ValueTypeNames.Asset,
+            Sdf.ValueTypeNames.AssetArray,
+        ):
+            continue
+        default_val = prop.default
+        if default_val is None:
+            continue
+        values = (
+            [default_val] if isinstance(default_val, Sdf.AssetPath) else list(default_val)
+        )
+        for asset_path in values:
+            if not asset_path or not asset_path.path:
+                continue
+            resolved = asset_path.resolvedPath or _resolve_relative_to_layer(
+                layer, asset_path.path
+            )
+            arcs.append(
+                {
+                    "authored_path": asset_path.path,
+                    "resolved_path": resolved,
+                    "arc_type": "asset_attr",
+                    "prim_path": f"{prim_path}.{prop.name}",
+                }
+            )
+
+    for child_spec in prim_spec.nameChildren:
+        _extract_prim_spec_arcs(layer, child_spec, arcs)
+
+
+def _extract_layer_arcs(layer: Sdf.Layer) -> list[dict[str, Any]]:
+    """Extract ordered composition and attribute asset arcs directly from an Sdf.Layer."""
+    arcs: list[dict[str, Any]] = []
+    for sub_path in layer.subLayerPaths:
+        if sub_path:
+            arcs.append(
+                {
+                    "authored_path": sub_path,
+                    "resolved_path": _resolve_relative_to_layer(layer, sub_path),
+                    "arc_type": "sublayer",
+                    "prim_path": None,
+                }
+            )
+
+    for root_prim in layer.rootPrims:
+        _extract_prim_spec_arcs(layer, root_prim, arcs)
+
+    return arcs
 
 
 class UsdCore:
@@ -341,3 +453,275 @@ class UsdCore:
                 f"Failed to create self-contained USDZ package from '{master_usd_path}'."
             )
         return usdz_output_path
+
+    @staticmethod
+    def extract_layer_reference_edges(file_path: str) -> list[dict[str, Any]]:
+        """Extract direct Sdf.Layer arcs (sublayer, reference, payload, asset_attr) for indexing."""
+        layer = Sdf.Layer.FindOrOpen(file_path)
+        if not layer:
+            raise ValueError(f"Could not open USD layer at '{file_path}'.")
+        return [
+            {
+                "authored_path": arc["authored_path"],
+                "arc_type": arc["arc_type"],
+                "prim_path": arc["prim_path"],
+            }
+            for arc in _extract_layer_arcs(layer)
+        ]
+
+    @staticmethod
+    def analyze_dependencies(
+        root_usd_path: str,
+        staging_root: str,
+        missing_storage_paths: set[str] | None = None,
+        include_tree: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Analyze an OpenUSD stage using UsdUtils.ComputeAllDependencies and return
+        normalized layers, assets, directed edges, broken paths, and an optional
+        cycle-safe, diamond-deduplicated tree in O(V + E) time.
+        """
+        if not os.path.exists(root_usd_path):
+            raise FileNotFoundError(f"No USD file found in: {root_usd_path}")
+
+        root_path = Path(staging_root).resolve()
+        missing_set = {p.replace("\\", "/") for p in (missing_storage_paths or set())}
+
+        layers, assets, unresolved_paths = UsdUtils.ComputeAllDependencies(
+            Sdf.AssetPath(root_usd_path)
+        )
+
+        layer_map: dict[str, Sdf.Layer] = {}
+        layer_display_paths: list[str] = []
+        for layer in layers:
+            norm = _normalize_display_path(layer.realPath, root_path)
+            layer_map[norm] = layer
+            if norm not in layer_display_paths:
+                layer_display_paths.append(norm)
+
+        asset_display_set = {
+            _normalize_display_path(path, root_path) for path in assets
+        }
+        asset_display_paths = sorted(asset_display_set)
+        unresolved_set = {
+            _normalize_display_path(path, root_path) for path in unresolved_paths
+        }
+
+        layer_arcs_cache: dict[str, list[dict[str, Any]]] = {}
+        visited_edge_layers: set[str] = set()
+        expanded_tree_layers: set[str] = set()
+
+        edges: list[dict[str, Any]] = []
+        broken_paths: list[dict[str, Any]] = []
+        broken_keys: set[tuple[str, str, str | None]] = set()
+        has_cycles = False
+
+        def _get_cached_arcs(norm_layer: str) -> list[dict[str, Any]]:
+            if norm_layer not in layer_arcs_cache:
+                layer_obj = layer_map.get(norm_layer)
+                layer_arcs_cache[norm_layer] = (
+                    _extract_layer_arcs(layer_obj) if layer_obj else []
+                )
+            return layer_arcs_cache[norm_layer]
+
+        def _record_broken(
+            source_path: str,
+            authored_path: str,
+            norm_path: str | None,
+            arc_type: str,
+            prim_path: str | None,
+            reason: str,
+        ) -> None:
+            key = (source_path, authored_path, prim_path)
+            if key not in broken_keys:
+                broken_keys.add(key)
+                broken_paths.append(
+                    {
+                        "source_path": source_path,
+                        "authored_path": authored_path,
+                        "normalized_path": norm_path,
+                        "arc_type": arc_type,
+                        "prim_path": prim_path,
+                        "reason": reason,
+                    }
+                )
+
+        def _classify_target(
+            norm_target: str, authored_path: str
+        ) -> tuple[str, str, str | None]:
+            if _is_local_absolute_path(authored_path):
+                return "unresolved", "broken", "non_portable_path"
+            if norm_target in missing_set:
+                return "unresolved", "missing_in_storage", "missing_in_storage"
+            if norm_target in unresolved_set:
+                return "unresolved", "broken", "unresolved_usd_path"
+            if norm_target in layer_map:
+                return "layer", "ok", None
+            if norm_target in asset_display_set:
+                return "asset", "ok", None
+            if "<UDIM>" in norm_target or "<udim>" in norm_target:
+                prefix = norm_target.replace("<udim>", "<UDIM>").split("<UDIM>")[0]
+                if any(asset.startswith(prefix) for asset in asset_display_paths):
+                    return "asset", "ok", None
+            return "unresolved", "broken", "unresolved_usd_path"
+
+        def _collect_layer_edges(norm_source: str) -> None:
+            if norm_source in visited_edge_layers:
+                return
+            visited_edge_layers.add(norm_source)
+            for arc in _get_cached_arcs(norm_source):
+                target_norm = _normalize_display_path(arc["resolved_path"], root_path)
+                _, status, reason = _classify_target(
+                    target_norm, arc["authored_path"]
+                )
+                edges.append(
+                    {
+                        "source_path": norm_source,
+                        "target_path": target_norm,
+                        "authored_path": arc["authored_path"],
+                        "arc_type": arc["arc_type"],
+                        "prim_path": arc["prim_path"],
+                        "status": status,
+                    }
+                )
+                if reason:
+                    _record_broken(
+                        source_path=norm_source,
+                        authored_path=arc["authored_path"],
+                        norm_path=target_norm,
+                        arc_type=arc["arc_type"],
+                        prim_path=arc["prim_path"],
+                        reason=reason,
+                    )
+
+        def _build_node(
+            norm_path: str,
+            authored_path: str | None,
+            arc_type: str,
+            prim_path: str | None,
+            active_stack: set[str],
+        ) -> dict[str, Any]:
+            nonlocal has_cycles
+            if norm_path in active_stack:
+                has_cycles = True
+                return {
+                    "path": norm_path,
+                    "authored_path": authored_path,
+                    "node_type": "layer",
+                    "arc_type": arc_type,
+                    "prim_path": prim_path,
+                    "status": "cycle",
+                    "is_shared": False,
+                    "children": [],
+                }
+
+            # Diamond-DAG optimization: avoid exponentially re-expanding shared layers.
+            if norm_path in expanded_tree_layers:
+                return {
+                    "path": norm_path,
+                    "authored_path": authored_path,
+                    "node_type": "layer",
+                    "arc_type": arc_type,
+                    "prim_path": prim_path,
+                    "status": "ok",
+                    "is_shared": True,
+                    "children": [],
+                }
+
+            expanded_tree_layers.add(norm_path)
+            node: dict[str, Any] = {
+                "path": norm_path,
+                "authored_path": authored_path,
+                "node_type": "layer",
+                "arc_type": arc_type,
+                "prim_path": prim_path,
+                "status": "ok",
+                "is_shared": False,
+                "children": [],
+            }
+            if norm_path not in layer_map:
+                return node
+
+            next_stack = active_stack | {norm_path}
+            for arc in _get_cached_arcs(norm_path):
+                target_norm = _normalize_display_path(arc["resolved_path"], root_path)
+                node_type, status, _ = _classify_target(
+                    target_norm, arc["authored_path"]
+                )
+                if node_type == "layer":
+                    child = _build_node(
+                        target_norm,
+                        arc["authored_path"],
+                        arc["arc_type"],
+                        arc["prim_path"],
+                        next_stack,
+                    )
+                else:
+                    child = {
+                        "path": target_norm,
+                        "authored_path": arc["authored_path"],
+                        "node_type": node_type,
+                        "arc_type": arc["arc_type"],
+                        "prim_path": arc["prim_path"],
+                        "status": status,
+                        "is_shared": False,
+                        "children": [],
+                    }
+                node["children"].append(child)
+            return node
+
+        root_norm = _normalize_display_path(root_usd_path, root_path)
+        for norm_layer in layer_display_paths:
+            _collect_layer_edges(norm_layer)
+
+        # Mark back-edges that participate in cycles while keeping edge list O(V + E)
+        cycle_stack: set[str] = set()
+        dfs_done: set[str] = set()
+        adjacency: dict[str, list[dict[str, Any]]] = {}
+        for edge in edges:
+            adjacency.setdefault(edge["source_path"], []).append(edge)
+
+        def _detect_cycles(layer_key: str) -> None:
+            nonlocal has_cycles
+            if layer_key in dfs_done:
+                return
+            cycle_stack.add(layer_key)
+            for edge in adjacency.get(layer_key, []):
+                target = edge["target_path"]
+                if target in cycle_stack:
+                    edge["status"] = "cycle"
+                    has_cycles = True
+                elif target in layer_map and target not in dfs_done:
+                    _detect_cycles(target)
+            cycle_stack.remove(layer_key)
+            dfs_done.add(layer_key)
+
+        _detect_cycles(root_norm)
+
+        tree = (
+            _build_node(root_norm, None, "root", None, set()) if include_tree else None
+        )
+
+        # Ensure unresolved paths reported only by OpenUSD (e.g., clips/variants) appear
+        reported_targets = {item["normalized_path"] for item in broken_paths}
+        for raw_unresolved in unresolved_paths:
+            norm_u = _normalize_display_path(raw_unresolved, root_path)
+            if norm_u not in reported_targets:
+                _record_broken(
+                    source_path=root_norm,
+                    authored_path=norm_u,
+                    norm_path=norm_u,
+                    arc_type="reference",
+                    prim_path=None,
+                    reason="unresolved_usd_path",
+                )
+
+        return {
+            "root_label": root_norm,
+            "layers": layer_display_paths,
+            "assets": asset_display_paths,
+            "edges": edges,
+            "broken_paths": broken_paths,
+            "tree": tree,
+            "has_cycles": has_cycles,
+        }

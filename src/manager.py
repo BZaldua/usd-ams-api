@@ -15,6 +15,7 @@ from config.settings import settings
 from src.database.models import (
     Asset,
     AssetDependency,
+    AssetDependencyEdge,
     Department,
     MasterAssembly,
     Review,
@@ -44,6 +45,8 @@ _ALLOWED_REVIEW_TRANSITIONS: dict[str, set[str]] = {
     "Pending": {"In progress", "Approved", "Rejected"},
     "In progress": {"Approved", "Rejected"},
 }
+
+_SCENE_ASSET_TYPES: set[str] = {"set", "scene", "shot", "sequence", "environment"}
 
 
 class UsdAMS:
@@ -207,6 +210,13 @@ class UsdAMS:
                 version_str=version_str,
                 dependencies=sanitized_deps,
                 uploaded_keys=uploaded_keys,
+            )
+            await self._index_layer_dependency_edges(
+                source_asset=asset,
+                source_storage_key=storage_key,
+                local_usd_path=local_usd_path,
+                source_version_id=version_entry.id,
+                source_master_version=None,
             )
             await self.session.commit()
         except Exception:
@@ -447,6 +457,13 @@ class UsdAMS:
                     staging_dir=tmp_path,
                     uploaded_keys=uploaded_keys,
                 )
+                await self._index_layer_dependency_edges(
+                    source_asset=asset,
+                    source_storage_key=object_key,
+                    local_usd_path=master_path,
+                    source_version_id=None,
+                    source_master_version=next_master_num,
+                )
 
             self.session.add(
                 MasterAssembly(
@@ -464,6 +481,164 @@ class UsdAMS:
             await self.session.rollback()
             await self._compensate_storage(uploaded_keys)
             raise
+
+    # ------------------------------------------------------------------
+    # Dependency Graph Analysis & Impact Tracking
+    # ------------------------------------------------------------------
+
+    async def analyze_asset_dependencies(
+        self,
+        asset: Asset,
+        department_name: str | None = None,
+        version_number: int | None = None,
+        include_tree: bool = True,
+    ) -> dict[str, Any]:
+        """Stage a MasterAssembly or Version tolerantly and analyze its USD dependency graph."""
+        if (department_name is None) != (version_number is None):
+            raise ValueError(
+                "Both department_name and version_number must be provided together."
+            )
+
+        normalized_dept = (
+            department_name.strip().lower() if department_name is not None else None
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            staging_dir = Path(tmp_dir)
+            missing_display_paths: set[str] = set()
+            master_ver: int | None = None
+
+            if normalized_dept is not None and version_number is not None:
+                department = await self.get_department(normalized_dept, asset.id)
+                version = await self.repo.get_version_by_asset_and_department(
+                    asset.id, department.id, version_number
+                )
+                if not version:
+                    raise VersionsNotFoundError(
+                        asset.name, department.name, version_number
+                    )
+                root_storage_key = version.storage_key
+                root_local = (
+                    staging_dir
+                    / department.name
+                    / os.path.basename(version.storage_key)
+                )
+                await self._download_required(version.storage_key, root_local)
+
+                for dep in version.dependencies:
+                    dep_dest = staging_dir / department.name / dep.relative_path
+                    if not await self._download_optional(dep.storage_key, dep_dest):
+                        missing_display_paths.add(
+                            f"./{department.name}/{dep.relative_path}"
+                        )
+            else:
+                latest_master = await self.repo.get_latest_master_assembly(asset.id)
+                if not latest_master:
+                    raise MasterFileNotFoundError(settings.MASTER_DEPENDENCIES)
+                master_ver = latest_master.version_number
+                root_storage_key = latest_master.storage_key
+                root_local = staging_dir / os.path.basename(latest_master.storage_key)
+                await self._download_required(latest_master.storage_key, root_local)
+
+                rel_paths = await asyncio.to_thread(
+                    UsdCore.extract_master_dependencies, str(root_local)
+                )
+                component_keys: list[str] = []
+                for rel_path in rel_paths:
+                    clean_rel = rel_path.removeprefix("./")
+                    storage_key = AssetStoragePaths.from_relative_component(
+                        asset.name, rel_path
+                    )
+                    if await self._download_optional(
+                        storage_key, staging_dir / clean_rel
+                    ):
+                        component_keys.append(storage_key)
+                    else:
+                        missing_display_paths.add(f"./{clean_rel}")
+
+                ext_deps = await self.repo.get_dependencies_by_storage_keys(
+                    component_keys
+                )
+                for dep in ext_deps:
+                    dept_folder = AssetStoragePaths.extract_department_folder(
+                        asset.name, dep.storage_key
+                    )
+                    dep_dest = staging_dir / dept_folder / dep.relative_path
+                    if not await self._download_optional(dep.storage_key, dep_dest):
+                        missing_display_paths.add(
+                            f"./{dept_folder}/{dep.relative_path}"
+                        )
+
+            analysis = await asyncio.to_thread(
+                UsdCore.analyze_dependencies,
+                str(root_local),
+                str(staging_dir),
+                missing_display_paths,
+                include_tree,
+            )
+
+        impact = await self.calculate_asset_impact(
+            asset=asset,
+            department_name=normalized_dept,
+            version_number=version_number,
+        )
+
+        return {
+            "asset_id": asset.id,
+            "asset_name": asset.name,
+            "root_storage_key": root_storage_key,
+            "root_label": analysis["root_label"],
+            "master_version": master_ver,
+            "department": normalized_dept,
+            "version_number": version_number,
+            "summary": {
+                "total_layers": len(analysis["layers"]),
+                "total_assets": len(analysis["assets"]),
+                "total_edges": len(analysis["edges"]),
+                "broken_count": len(analysis["broken_paths"]),
+                "has_cycles": analysis["has_cycles"],
+                "affected_assets_count": len(impact["affected_assets"]),
+                "affected_scenes_count": len(impact["affected_scenes"]),
+            },
+            "layers": analysis["layers"],
+            "assets": analysis["assets"],
+            "broken_paths": analysis["broken_paths"],
+            "edges": analysis["edges"],
+            "tree": analysis["tree"],
+            "impact": impact,
+        }
+
+    async def calculate_asset_impact(
+        self,
+        asset: Asset,
+        department_name: str | None = None,
+        version_number: int | None = None,
+    ) -> dict[str, Any]:
+        """Calculate affected internal MasterAssemblies and downstream assets/scenes."""
+        normalized_dept = (
+            department_name.strip().lower() if department_name is not None else None
+        )
+        affected_masters: list[int] = []
+        if normalized_dept is not None and version_number is not None:
+            affected_masters = await self.repo.get_master_versions_using_component(
+                asset.id, normalized_dept, version_number
+            )
+
+        impacted = await self.repo.get_reverse_impacted_assets(asset.id)
+        affected_scenes = [
+            item
+            for item in impacted
+            if item["asset_type"].lower() in _SCENE_ASSET_TYPES
+        ]
+        return {
+            "target_asset_id": asset.id,
+            "target_asset_name": asset.name,
+            "target_department": normalized_dept,
+            "target_version": version_number,
+            "affected_masters": affected_masters,
+            "affected_assets": impacted,
+            "affected_scenes": affected_scenes,
+        }
 
     # ------------------------------------------------------------------
     # Internal Helpers
@@ -495,6 +670,97 @@ class UsdAMS:
             )
         except FileNotFoundError as exc:
             raise StorageFileNotFoundError(storage_key) from exc
+
+    async def _download_optional(self, storage_key: str, dest_path: Path) -> bool:
+        """Download a storage object without aborting when it is missing."""
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            await asyncio.to_thread(
+                self.storage.download_file, storage_key, str(dest_path)
+            )
+            return True
+        except FileNotFoundError:
+            return False
+
+    async def _index_layer_dependency_edges(
+        self,
+        source_asset: Asset,
+        source_storage_key: str,
+        local_usd_path: str,
+        source_version_id: int | None,
+        source_master_version: int | None,
+    ) -> None:
+        """Persist deduplicated cross-asset and component edges for reverse impact queries."""
+        raw_arcs = await asyncio.to_thread(
+            UsdCore.extract_layer_reference_edges, local_usd_path
+        )
+        if not raw_arcs:
+            return
+
+        referenced_names: list[str] = []
+        parsed_arcs: list[tuple[dict[str, Any], str | None]] = []
+        for arc in raw_arcs:
+            target_name = AssetStoragePaths.parse_referenced_asset_name(
+                arc["authored_path"],
+                source_asset.name,
+                source_storage_key=source_storage_key,
+            )
+            parsed_arcs.append((arc, target_name))
+            if target_name and target_name != source_asset.name:
+                referenced_names.append(target_name)
+
+        target_assets_map = await self.repo.get_assets_by_names(referenced_names)
+        seen_keys: set[tuple[str, str, str, str | None]] = set()
+        edge_rows: list[AssetDependencyEdge] = []
+
+        for arc, target_name in parsed_arcs:
+            dedup_key = (
+                source_storage_key,
+                arc["authored_path"],
+                arc["arc_type"],
+                arc["prim_path"],
+            )
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+
+            target_asset_id: int | None = None
+            target_storage_key: str | None = None
+            is_resolved = True
+
+            if target_name == source_asset.name:
+                target_asset_id = source_asset.id
+            elif target_name:
+                target_asset = target_assets_map.get(target_name)
+                if target_asset:
+                    target_asset_id = target_asset.id
+                else:
+                    is_resolved = False
+            elif arc["authored_path"].startswith("./") and source_master_version:
+                target_asset_id = source_asset.id
+                target_storage_key = AssetStoragePaths.from_relative_component(
+                    source_asset.name, arc["authored_path"]
+                )
+            else:
+                # Local texture/internal asset path; not a cross-asset link.
+                continue
+
+            edge_rows.append(
+                AssetDependencyEdge(
+                    source_asset_id=source_asset.id,
+                    source_master_version=source_master_version,
+                    source_version_id=source_version_id,
+                    source_storage_key=source_storage_key,
+                    target_asset_id=target_asset_id,
+                    target_storage_key=target_storage_key,
+                    authored_path=arc["authored_path"],
+                    arc_type=arc["arc_type"],
+                    prim_path=arc["prim_path"],
+                    is_resolved=is_resolved,
+                )
+            )
+
+        await self.repo.add_dependency_edges(edge_rows)
 
     async def _compensate_storage(self, keys: Sequence[str]) -> None:
         for key in keys:

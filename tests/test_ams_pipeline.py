@@ -53,6 +53,7 @@ class InMemoryStorageClient:
 def _make_session_mock():
     session = AsyncMock()
     session.add = MagicMock()
+    session.add_all = MagicMock()
     session.begin_nested = MagicMock()
     nested_cm = AsyncMock()
     nested_cm.__aenter__.return_value = None

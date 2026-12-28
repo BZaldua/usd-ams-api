@@ -11,6 +11,7 @@ A RESTful Asset Management System (AMS) built with **FastAPI**, **OpenUSD (`pxr`
 - **Automated OpenUSD Component Assembly:** On version approval, a Celery worker builds an immutable versioned master assembly (`{asset}_master_vXXX.usda`) using `Kind="component"`, `Usd.ModelAPI` `assetInfo`, `Payload` for base `model` geometry (enabling `LoadNone` in layout), and LIVRPS-ordered `References` for downstream departments (`anim`, `cfx`, `rig`, `lookdev`).
 - **Headless Turntable GIF Previews:** After assembling each master, the worker renders a 360-degree studio-lit turntable `.gif` via headless Blender (`--background`) and stores it immutably alongside the master in S3 (`{asset}_master_vXXX_preview.gif`).
 - **External Dependencies & Asset Resolution:** Supports textures/UDIMs/sub-layers linked per version, self-contained `.usdz` packaging (`/resolve`), and pre-signed URL + SHA-256 manifests (`/resolve/manifest`) for DCCs and custom `ArResolver` plugins.
+- **Dependency Graph Analysis & Impact Tracking:** Analyzes USD stages with `UsdUtils.ComputeAllDependencies` and `Sdf.Layer` arc inspection to return a normalized tree, flat edge list, broken-path diagnostics (`unresolved_usd_path`, `missing_in_storage`, `non_portable_path`), cycle detection, and $O(V + E)$ diamond-DAG deduplication (`is_shared`). An indexed `asset_dependency_edges` table (`is_resolved` boolean + composite `(target_asset_id, source_asset_id)` index) powers fast blast-radius queries via a cycle-safe PostgreSQL recursive CTE.
 
 ---
 
@@ -148,6 +149,17 @@ Interactive OpenAPI documentation is available at `http://localhost:8000/docs`.
 | `GET` | `/api/v1/assets/{asset_id}/resolve` | Download the latest approved master assembly packaged as a self-contained `.usdz` file. |
 | `GET` | `/api/v1/assets/{asset_id}/resolve/manifest` | Return pre-signed S3 URLs and SHA-256 checksums for the master, layers, dependencies, and preview. |
 | `GET` | `/api/v1/assets/{asset_id}/preview` | Download the latest master turntable `.gif` preview. |
+| `GET` | `/api/v1/assets/{asset_id}/dependencies/graph` | Analyze the latest master (or a specific `department_name` + `version_number`) via `UsdUtils.ComputeAllDependencies`, returning linked files, broken paths, cycles, diamond-deduplicated tree (`include_tree`), and downstream impact. |
+| `GET` | `/api/v1/assets/{asset_id}/impact` | Query the indexed reverse dependency graph for internal `affected_masters` and direct/transitive downstream `affected_assets` and `affected_scenes` (no S3 downloads required). |
+
+### Dependency Graph & Impact Analysis Notes
+
+- **Forward graph (`/dependencies/graph`):** Stages files tolerantly so missing S3 objects are reported as `missing_in_storage` instead of failing with HTTP `404`. All internal temp paths are normalized to portable POSIX paths.
+- **Query parameters:**
+  - `department_name` & `version_number`: Optional pair to inspect a specific department version instead of the latest approved master assembly.
+  - `include_tree` (default `true`): Set to `false` to skip nested tree serialization on very large stages while preserving `layers`, `assets`, `edges`, `broken_paths`, and `has_cycles`.
+- **Diamond DAG & cycle safety:** Edges and broken paths are extracted once per unique layer ($O(V + E)$). Layers already expanded in another branch of a diamond DAG are emitted with `is_shared: true` to prevent exponential blowup, while true back-edges set `status: "cycle"` and `has_cycles: true`.
+- **Reverse impact (`/impact`):** Cross-asset references (`../asset/...`, `../../asset/...`, `assets/...`, or `ams://assets/...`) and master component links are indexed into `asset_dependency_edges` during `publish_version` and `build_master_usd`. Downstream `affected_scenes` filter assets whose `asset_type` is in `{"set", "scene", "shot", "sequence", "environment"}`.
 
 ---
 
@@ -180,6 +192,7 @@ Run targeted test modules:
 python -m pytest tests/test_usd_core.py -v
 python -m pytest tests/test_ams_pipeline.py -v
 python -m pytest tests/test_preview_renderer.py -v
+python -m pytest tests/test_dependency_graph.py -v
 ```
 
 ---
@@ -205,16 +218,17 @@ usd-ams-api/
 │   │   └── schemas.py       # Pydantic v2 request/response models
 │   ├── database/
 │   │   ├── connection.py    # Async SQLAlchemy engine & session manager
-│   │   ├── models.py        # Asset, Department, Version, Review, AssetDependency, MasterAssembly
-│   │   └── repository.py    # Database queries & locking helpers
+│   │   ├── models.py        # Asset, Department, Version, Review, AssetDependency, MasterAssembly, AssetDependencyEdge
+│   │   └── repository.py    # Database queries, recursive CTE impact queries & locking helpers
 │   ├── preview/
 │   │   ├── blender_script.py  # Headless bpy script for 3-point lighting & turntable frames
 │   │   └── renderer.py        # PreviewRendererProtocol & BlenderPreviewRenderer (.gif)
 │   ├── storage/
 │   │   ├── client.py        # Boto3 / SeaweedFS S3 implementation
+│   │   ├── paths.py         # Deterministic S3 key conventions & cross-asset URI parsing
 │   │   └── storage.py       # StorageClientProtocol interface
 │   ├── usd/
-│   │   └── core.py          # OpenUSD metadata, sanity checks, Component Assembly, USDZ
+│   │   └── core.py          # OpenUSD metadata, sanity checks, dependency graph analysis, Component Assembly, USDZ
 │   ├── worker/
 │   │   ├── tasks.py         # Celery build_master task with Redis lock & NullPool DB engine
 │   │   └── worker.py        # Celery app configuration
@@ -225,6 +239,7 @@ usd-ams-api/
 ├── tests/                   # Automated pytest suite & minimalist USD fixtures
 │   ├── fixtures/            # Minimalist cube_model, cube_rig, cube_lookdev, and albedo texture
 │   ├── test_ams_pipeline.py
+│   ├── test_dependency_graph.py
 │   ├── test_preview_renderer.py
 │   └── test_usd_core.py
 ├── docker-compose.yaml      # Local Postgres, SeaweedFS, and Redis stack
