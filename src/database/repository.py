@@ -227,6 +227,17 @@ class AssetRepository:
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
+    async def get_master_assembly_by_version(
+        self, asset_id: int, version_number: int
+    ) -> Optional[MasterAssembly]:
+        """Fetch a specific immutable MasterAssembly record scoped by asset and version."""
+        query = select(MasterAssembly).where(
+            MasterAssembly.asset_id == asset_id,
+            MasterAssembly.version_number == version_number,
+        )
+        result = await self.session.execute(query)
+        return result.scalar_one_or_none()
+
     async def get_next_master_version_number(self, asset_id: int) -> int:
         """Compute the next sequential master assembly version number."""
         latest = await self.get_latest_master_assembly(asset_id)

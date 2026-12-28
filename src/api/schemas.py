@@ -183,3 +183,99 @@ class AssetDependencyGraphResponse(BaseModel):
     edges: List[DependencyEdgeResponse] = Field(default_factory=list)
     tree: Optional[DependencyTreeNodeResponse] = None
     impact: ImpactSummaryResponse
+
+
+DiffChangeStatus = Literal["added", "removed", "modified"]
+PrimTreeDiffStatus = Literal["unchanged", "added", "removed", "modified"]
+DiffImageSource = Literal["preview_frames", "rendered", "cached", "unavailable"]
+
+
+class MeshGeometryDeltaResponse(BaseModel):
+    prim_path: str
+    status: DiffChangeStatus
+    v1_vertices: int
+    v2_vertices: int
+    vertices_delta: int
+    v1_polygons: int
+    v2_polygons: int
+    polygons_delta: int
+
+
+class GeometryDiffResponse(BaseModel):
+    v1_vertices: int
+    v2_vertices: int
+    vertices_delta: int
+    v1_polygons: int
+    v2_polygons: int
+    polygons_delta: int
+    mesh_changes: List[MeshGeometryDeltaResponse] = Field(default_factory=list)
+
+
+class PrimSummaryResponse(BaseModel):
+    path: str
+    type_name: str
+    kind: Optional[str] = None
+
+
+class PrimTypeChangeResponse(BaseModel):
+    path: str
+    v1_type: str
+    v2_type: str
+
+
+class PrimDiffTreeNodeResponse(BaseModel):
+    path: str
+    name: str
+    type_name: str
+    previous_type_name: Optional[str] = None
+    kind: Optional[str] = None
+    status: PrimTreeDiffStatus
+    children: List["PrimDiffTreeNodeResponse"] = Field(default_factory=list)
+
+
+class PrimTreeDiffResponse(BaseModel):
+    v1_total_prims: int
+    v2_total_prims: int
+    added: List[PrimSummaryResponse] = Field(default_factory=list)
+    removed: List[PrimSummaryResponse] = Field(default_factory=list)
+    type_changed: List[PrimTypeChangeResponse] = Field(default_factory=list)
+    tree: Optional[PrimDiffTreeNodeResponse] = None
+
+
+class MaterialBindingChangeResponse(BaseModel):
+    prim_path: str
+    v1_material: Optional[str] = None
+    v2_material: Optional[str] = None
+
+
+class MaterialDiffResponse(BaseModel):
+    added: List[str] = Field(default_factory=list)
+    removed: List[str] = Field(default_factory=list)
+    v1_materials: List[str] = Field(default_factory=list)
+    v2_materials: List[str] = Field(default_factory=list)
+    binding_changes: List[MaterialBindingChangeResponse] = Field(default_factory=list)
+
+
+class DiffImageResponse(BaseModel):
+    available: bool
+    storage_key: Optional[str] = None
+    url: Optional[str] = None
+    format: str = "png"
+    source: DiffImageSource
+    width: Optional[int] = None
+    height: Optional[int] = None
+    unavailable_reason: Optional[str] = None
+
+
+class AssetDiffResponse(BaseModel):
+    asset_id: int
+    asset_name: str
+    department: Optional[str] = None
+    v1: int
+    v2: int
+    v1_storage_key: str
+    v2_storage_key: str
+    geometry: GeometryDiffResponse
+    prim_tree: PrimTreeDiffResponse
+    materials: MaterialDiffResponse
+    side_by_side_image: DiffImageResponse

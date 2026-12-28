@@ -26,6 +26,7 @@ from src.exceptions import (
     AssetConflictError,
     AssetNotFoundError,
     DepartmentNotFoundError,
+    DiffImageNotFoundError,
     MasterFileNotFoundError,
     PreviewNotFoundError,
     ReviewStatusChangeNotAllowedError,
@@ -33,7 +34,7 @@ from src.exceptions import (
     UsdValidationError,
     VersionsNotFoundError,
 )
-from src.preview import PreviewRendererProtocol
+from src.preview import PreviewRendererProtocol, compose_side_by_side_image
 from src.storage.paths import AssetStoragePaths, sanitize_relative_path
 from src.storage.storage import StorageClientProtocol
 from src.usd.core import UsdCore
@@ -641,6 +642,133 @@ class UsdAMS:
         }
 
     # ------------------------------------------------------------------
+    # Version Diff & Side-by-Side Comparison
+    # ------------------------------------------------------------------
+
+    async def diff_asset_versions(
+        self,
+        asset: Asset,
+        v1: int,
+        v2: int,
+        department_name: str | None = None,
+        include_tree: bool = True,
+        include_image: bool = True,
+    ) -> dict[str, Any]:
+        """Compare two USD versions (masters or department layers) and build a side-by-side image."""
+        normalized_dept = (
+            department_name.strip().lower() if department_name is not None else None
+        )
+        v1_obj, v2_obj, diff_image_key = await self._resolve_diff_targets(
+            asset, v1, v2, normalized_dept
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root_tmp = Path(tmp_dir)
+            v1_stage_dir = root_tmp / "v1"
+            v2_stage_dir = root_tmp / "v2"
+
+            if normalized_dept is None:
+                v1_local = await self._stage_master_version_for_diff(
+                    asset, v1_obj, v1_stage_dir
+                )
+                v2_local = await self._stage_master_version_for_diff(
+                    asset, v2_obj, v2_stage_dir
+                )
+            else:
+                v1_local = await self._stage_department_version_for_diff(
+                    v1_obj, normalized_dept, v1_stage_dir
+                )
+                v2_local = await self._stage_department_version_for_diff(
+                    v2_obj, normalized_dept, v2_stage_dir
+                )
+
+            diff_data = await asyncio.to_thread(
+                UsdCore.diff_stages,
+                str(v1_local),
+                str(v2_local),
+                include_tree,
+            )
+
+            if include_image:
+                side_by_side = await self._build_side_by_side_image(
+                    asset=asset,
+                    v1=v1,
+                    v2=v2,
+                    v1_obj=v1_obj,
+                    v2_obj=v2_obj,
+                    v1_local_usd=v1_local,
+                    v2_local_usd=v2_local,
+                    diff_image_key=diff_image_key,
+                    diff_data=diff_data,
+                    work_dir=root_tmp / "img",
+                    department_name=normalized_dept,
+                )
+            else:
+                side_by_side = {
+                    "available": False,
+                    "storage_key": None,
+                    "url": None,
+                    "format": "png",
+                    "source": "unavailable",
+                    "width": None,
+                    "height": None,
+                    "unavailable_reason": "Image generation was skipped (include_image=false).",
+                }
+
+        return {
+            "asset_id": asset.id,
+            "asset_name": asset.name,
+            "department": normalized_dept,
+            "v1": v1,
+            "v2": v2,
+            "v1_storage_key": v1_obj.storage_key,
+            "v2_storage_key": v2_obj.storage_key,
+            "geometry": diff_data["geometry"],
+            "prim_tree": diff_data["prim_tree"],
+            "materials": diff_data["materials"],
+            "side_by_side_image": side_by_side,
+        }
+
+    async def resolve_diff_image(
+        self,
+        asset: Asset,
+        v1: int,
+        v2: int,
+        download_dir: str,
+        department_name: str | None = None,
+    ) -> str:
+        """Return a local side-by-side comparison PNG, generating and caching it if absent."""
+        normalized_dept = (
+            department_name.strip().lower() if department_name is not None else None
+        )
+        v1_obj, v2_obj, diff_image_key = await self._resolve_diff_targets(
+            asset, v1, v2, normalized_dept
+        )
+        dest_path = (
+            Path(download_dir)
+            / f"{asset.name}_diff_v{v1:03d}_vs_v{v2:03d}_{uuid.uuid4().hex}.png"
+        )
+
+        if await asyncio.to_thread(self.storage.file_exists, diff_image_key):
+            await self._download_required(diff_image_key, dest_path)
+            return str(dest_path)
+
+        result = await self.diff_asset_versions(
+            asset=asset,
+            v1=v1,
+            v2=v2,
+            department_name=normalized_dept,
+            include_tree=False,
+            include_image=True,
+        )
+        image_info = result["side_by_side_image"]
+        if not image_info["available"] or not image_info["storage_key"]:
+            raise DiffImageNotFoundError(asset.name, v1, v2)
+
+        await self._download_required(image_info["storage_key"], dest_path)
+        return str(dest_path)
+
+    # ------------------------------------------------------------------
     # Internal Helpers
     # ------------------------------------------------------------------
 
@@ -892,6 +1020,252 @@ class UsdAMS:
                 exc,
             )
             return None
+
+    async def _resolve_diff_targets(
+        self,
+        asset: Asset,
+        v1: int,
+        v2: int,
+        department_name: str | None,
+    ) -> tuple[Any, Any, str]:
+        v1_str = f"v{v1:03d}"
+        v2_str = f"v{v2:03d}"
+        if department_name is None:
+            v1_obj = await self.repo.get_master_assembly_by_version(asset.id, v1)
+            if not v1_obj:
+                raise MasterFileNotFoundError(version_number=v1)
+            v2_obj = await self.repo.get_master_assembly_by_version(asset.id, v2)
+            if not v2_obj:
+                raise MasterFileNotFoundError(version_number=v2)
+            diff_key = AssetStoragePaths.master_diff_image_key(
+                asset.name, v1_str, v2_str
+            )
+            return v1_obj, v2_obj, diff_key
+
+        department = await self.get_department(department_name, asset.id)
+        v1_obj = await self.repo.get_version_by_asset_and_department(
+            asset.id, department.id, v1
+        )
+        if not v1_obj:
+            raise VersionsNotFoundError(asset.name, department.name, v1)
+        v2_obj = await self.repo.get_version_by_asset_and_department(
+            asset.id, department.id, v2
+        )
+        if not v2_obj:
+            raise VersionsNotFoundError(asset.name, department.name, v2)
+        diff_key = AssetStoragePaths.version_diff_image_key(
+            asset.name, department.name, v1_str, v2_str
+        )
+        return v1_obj, v2_obj, diff_key
+
+    async def _stage_master_version_for_diff(
+        self, asset: Asset, master: MasterAssembly, staging_dir: Path
+    ) -> Path:
+        root_local = staging_dir / os.path.basename(master.storage_key)
+        await self._download_required(master.storage_key, root_local)
+        rel_paths = await asyncio.to_thread(
+            UsdCore.extract_master_dependencies, str(root_local)
+        )
+        component_keys: list[str] = []
+        for rel_path in rel_paths:
+            clean_rel = rel_path.removeprefix("./")
+            storage_key = AssetStoragePaths.from_relative_component(
+                asset.name, rel_path
+            )
+            if await self._download_optional(storage_key, staging_dir / clean_rel):
+                component_keys.append(storage_key)
+
+        ext_deps = await self.repo.get_dependencies_by_storage_keys(component_keys)
+        for dep in ext_deps:
+            dept_folder = AssetStoragePaths.extract_department_folder(
+                asset.name, dep.storage_key
+            )
+            await self._download_optional(
+                dep.storage_key, staging_dir / dept_folder / dep.relative_path
+            )
+        return root_local
+
+    async def _stage_department_version_for_diff(
+        self, version: Version, department_name: str, staging_dir: Path
+    ) -> Path:
+        root_local = (
+            staging_dir / department_name / os.path.basename(version.storage_key)
+        )
+        await self._download_required(version.storage_key, root_local)
+        for dep in version.dependencies:
+            await self._download_optional(
+                dep.storage_key, staging_dir / department_name / dep.relative_path
+            )
+        return root_local
+
+    @staticmethod
+    def _format_diff_summary_banner(diff_data: dict[str, Any]) -> str:
+        geom = diff_data["geometry"]
+        mats = diff_data["materials"]
+        verts_delta = geom["vertices_delta"]
+        polys_delta = geom["polygons_delta"]
+        return (
+            f"Verts: {verts_delta:+d}  |  Polys: {polys_delta:+d}  |  "
+            f"Prims +{len(diff_data['prim_tree']['added'])} / "
+            f"-{len(diff_data['prim_tree']['removed'])}  |  "
+            f"Materials +{len(mats['added'])} / -{len(mats['removed'])}"
+        )
+
+    @staticmethod
+    def _read_image_dimensions(image_path: Path) -> tuple[int, int] | tuple[None, None]:
+        try:
+            from PIL import Image
+
+            with Image.open(image_path) as img:
+                return img.width, img.height
+        except Exception:
+            return None, None
+
+    async def _obtain_version_frame(
+        self,
+        version_obj: Any,
+        local_usd_path: Path,
+        dest_dir: Path,
+        tag: str,
+    ) -> tuple[Path | None, str | None]:
+        preview_key = getattr(version_obj, "preview_storage_key", None)
+        if preview_key:
+            gif_dest = dest_dir / f"{tag}_preview.gif"
+            if await self._download_optional(preview_key, gif_dest):
+                return gif_dest, "preview_frames"
+
+        render_still = getattr(self.preview_renderer, "render_still", None)
+        if callable(render_still) and settings.PREVIEW_ENABLED:
+            png_dest = dest_dir / f"{tag}_still.png"
+            try:
+                await asyncio.to_thread(
+                    render_still, str(local_usd_path), str(png_dest)
+                )
+                return png_dest, "rendered"
+            except Exception as exc:
+                logger.warning(
+                    "Failed to render still frame for diff '%s': %s",
+                    local_usd_path.name,
+                    exc,
+                )
+
+        return None, None
+
+    async def _build_side_by_side_image(
+        self,
+        asset: Asset,
+        v1: int,
+        v2: int,
+        v1_obj: Any,
+        v2_obj: Any,
+        v1_local_usd: Path,
+        v2_local_usd: Path,
+        diff_image_key: str,
+        diff_data: dict[str, Any],
+        work_dir: Path,
+        department_name: str | None,
+    ) -> dict[str, Any]:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        expires_in = settings.PRESIGNED_URL_EXPIRY_SECONDS
+
+        if await asyncio.to_thread(self.storage.file_exists, diff_image_key):
+            cached_path = work_dir / "cached_diff.png"
+            width, height = None, None
+            if await self._download_optional(diff_image_key, cached_path):
+                width, height = await asyncio.to_thread(
+                    self._read_image_dimensions, cached_path
+                )
+            url = await asyncio.to_thread(
+                self.storage.generate_presigned_url, diff_image_key, expires_in
+            )
+            return {
+                "available": True,
+                "storage_key": diff_image_key,
+                "url": url,
+                "format": "png",
+                "source": "cached",
+                "width": width,
+                "height": height,
+                "unavailable_reason": None,
+            }
+
+        frame_v1, src_v1 = await self._obtain_version_frame(
+            v1_obj, v1_local_usd, work_dir, "v1"
+        )
+        frame_v2, src_v2 = await self._obtain_version_frame(
+            v2_obj, v2_local_usd, work_dir, "v2"
+        )
+        if not frame_v1 or not frame_v2:
+            missing_tags = []
+            if not frame_v1:
+                missing_tags.append(f"v{v1:03d}")
+            if not frame_v2:
+                missing_tags.append(f"v{v2:03d}")
+            return {
+                "available": False,
+                "storage_key": None,
+                "url": None,
+                "format": "png",
+                "source": "unavailable",
+                "width": None,
+                "height": None,
+                "unavailable_reason": (
+                    f"No preview frames could be loaded or rendered for: "
+                    f"{', '.join(missing_tags)}."
+                ),
+            }
+
+        scope_label = f"{asset.name} ({department_name})" if department_name else asset.name
+        output_png = work_dir / f"{asset.name}_v{v1:03d}_vs_v{v2:03d}.png"
+        try:
+            width, height = await asyncio.to_thread(
+                compose_side_by_side_image,
+                frame_v1,
+                frame_v2,
+                output_png,
+                f"{scope_label} | v{v1:03d}",
+                f"{scope_label} | v{v2:03d}",
+                self._format_diff_summary_banner(diff_data),
+            )
+            await asyncio.to_thread(
+                self.storage.upload_file, str(output_png), diff_image_key
+            )
+            url = await asyncio.to_thread(
+                self.storage.generate_presigned_url, diff_image_key, expires_in
+            )
+            source = (
+                "preview_frames"
+                if src_v1 == "preview_frames" and src_v2 == "preview_frames"
+                else "rendered"
+            )
+            return {
+                "available": True,
+                "storage_key": diff_image_key,
+                "url": url,
+                "format": "png",
+                "source": source,
+                "width": width,
+                "height": height,
+                "unavailable_reason": None,
+            }
+        except Exception as exc:
+            logger.warning(
+                "Failed to compose or upload side-by-side diff image for '%s' (v%03d vs v%03d): %s",
+                asset.name,
+                v1,
+                v2,
+                exc,
+            )
+            return {
+                "available": False,
+                "storage_key": None,
+                "url": None,
+                "format": "png",
+                "source": "unavailable",
+                "width": None,
+                "height": None,
+                "unavailable_reason": f"Failed to generate comparison image: {exc}",
+            }
 
     async def _download_component_dependencies(
         self, asset_name: str, component_keys: list[str], staging_dir: Path

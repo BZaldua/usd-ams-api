@@ -132,8 +132,14 @@ class UsdValidationError(AmsError):
 
 
 class MasterFileNotFoundError(AmsError):
-    def __init__(self, required_dependencies: list[str] | None = None):
-        if required_dependencies:
+    def __init__(
+        self,
+        required_dependencies: list[str] | None = None,
+        version_number: int | None = None,
+    ):
+        if version_number is not None:
+            msg = f"Requested master assembly version 'v{version_number:03d}' does not exist."
+        elif required_dependencies:
             deps = ", ".join(required_dependencies)
             msg = (
                 f"Requested master file is not yet available. "
@@ -153,4 +159,12 @@ class PreviewNotFoundError(AmsError):
     def __init__(self, asset_identifier: int | str):
         super().__init__(
             f"No rendered turntable preview is available for asset '{asset_identifier}'."
+        )
+
+
+class DiffImageNotFoundError(AmsError):
+    def __init__(self, asset_identifier: int | str, v1: int, v2: int):
+        super().__init__(
+            f"No side-by-side comparison image is available for asset "
+            f"'{asset_identifier}' (v{v1:03d} vs v{v2:03d})."
         )
