@@ -12,6 +12,7 @@ A RESTful Asset Management System (AMS) built with **FastAPI**, **OpenUSD (`pxr`
 - **Headless Turntable GIF Previews:** After assembling each master, the worker renders a 360-degree studio-lit turntable `.gif` via headless Blender (`--background`) and stores it immutably alongside the master in S3 (`{asset}_master_vXXX_preview.gif`).
 - **External Dependencies & Asset Resolution:** Supports textures/UDIMs/sub-layers linked per version, self-contained `.usdz` packaging (`/resolve`), and pre-signed URL + SHA-256 manifests (`/resolve/manifest`) for DCCs and custom `ArResolver` plugins.
 - **Dependency Graph Analysis & Impact Tracking:** Analyzes USD stages with `UsdUtils.ComputeAllDependencies` and `Sdf.Layer` arc inspection to return a normalized tree, flat edge list, broken-path diagnostics (`unresolved_usd_path`, `missing_in_storage`, `non_portable_path`), cycle detection, and $O(V + E)$ diamond-DAG deduplication (`is_shared`). An indexed `asset_dependency_edges` table (`is_resolved` boolean + composite `(target_asset_id, source_asset_id)` index) powers fast blast-radius queries via a cycle-safe PostgreSQL recursive CTE.
+- **USD Version Diff & Side-by-Side Comparison:** Compares two master assemblies or department versions (`?v1=1&v2=3`) to report aggregate and per-mesh vertex/polygon deltas (`UsdGeom.Mesh`, including instance proxies and time-sampled fallback), hierarchical prim-tree changes (`added`, `removed`, `type_changed`, and ancestor `modified` propagation), added/removed materials and direct `MaterialBindingAPI` changes, plus a labeled dailies side-by-side PNG cached idempotently in S3.
 
 ---
 
@@ -33,9 +34,10 @@ Client / DCC (Maya, Houdini, Unreal, usdview)
 
 - **Python** >= 3.10
 - **API:** FastAPI, Uvicorn, Pydantic v2
-- **OpenUSD:** `usd-core >= 26.8` (`Usd`, `Sdf`, `UsdGeom`, `UsdUtils`, `UsdValidation`, `Kind`)
+- **OpenUSD:** `usd-core >= 26.8` (`Usd`, `Sdf`, `UsdGeom`, `UsdShade`, `UsdUtils`, `UsdValidation`, `Kind`)
 - **Database:** PostgreSQL + `sqlalchemy[asyncio]` + `asyncpg` + Alembic
 - **Object Storage:** SeaweedFS (S3 API) via `boto3`
+- **Image Processing:** Pillow (`pillow >= 10.0.0`) for turntable GIF encoding and side-by-side diff PNG compositing
 - **Background Tasks:** Celery + Redis
 
 ### System Dependencies
@@ -151,6 +153,8 @@ Interactive OpenAPI documentation is available at `http://localhost:8000/docs`.
 | `GET` | `/api/v1/assets/{asset_id}/preview` | Download the latest master turntable `.gif` preview. |
 | `GET` | `/api/v1/assets/{asset_id}/dependencies/graph` | Analyze the latest master (or a specific `department_name` + `version_number`) via `UsdUtils.ComputeAllDependencies`, returning linked files, broken paths, cycles, diamond-deduplicated tree (`include_tree`), and downstream impact. |
 | `GET` | `/api/v1/assets/{asset_id}/impact` | Query the indexed reverse dependency graph for internal `affected_masters` and direct/transitive downstream `affected_assets` and `affected_scenes` (no S3 downloads required). |
+| `GET` | `/api/v1/assets/{asset_id}/diff` | Compare two versions (`v1`, `v2`) of an asset's master assembly (or a specific `department_name`), returning vertex/polygon deltas, prim-tree changes, material/binding diffs, and metadata + pre-signed URL for the side-by-side comparison PNG. |
+| `GET` | `/api/v1/assets/{asset_id}/diff/image` | Download the labeled side-by-side comparison PNG (`image/png`) for two versions (`v1`, `v2`), generating and caching it in S3 if absent. |
 
 ### Dependency Graph & Impact Analysis Notes
 
@@ -160,6 +164,20 @@ Interactive OpenAPI documentation is available at `http://localhost:8000/docs`.
   - `include_tree` (default `true`): Set to `false` to skip nested tree serialization on very large stages while preserving `layers`, `assets`, `edges`, `broken_paths`, and `has_cycles`.
 - **Diamond DAG & cycle safety:** Edges and broken paths are extracted once per unique layer ($O(V + E)$). Layers already expanded in another branch of a diamond DAG are emitted with `is_shared: true` to prevent exponential blowup, while true back-edges set `status: "cycle"` and `has_cycles: true`.
 - **Reverse impact (`/impact`):** Cross-asset references (`../asset/...`, `../../asset/...`, `assets/...`, or `ams://assets/...`) and master component links are indexed into `asset_dependency_edges` during `publish_version` and `build_master_usd`. Downstream `affected_scenes` filter assets whose `asset_type` is in `{"set", "scene", "shot", "sequence", "environment"}`.
+
+### Version Diff & Side-by-Side Comparison Notes
+
+- **Query parameters:**
+  - `v1` & `v2` (required, `>= 1`): Base and target version numbers to compare.
+  - `department_name` (optional): Compare two versions of a specific department branch (e.g., `model`, `lookdev`) instead of `MasterAssembly` versions.
+  - `include_tree` (default `true`): Set to `false` to skip the nested hierarchical `prim_tree.tree` while keeping flat `added`, `removed`, and `type_changed` summaries.
+  - `include_image` (default `true`, `/diff` only): Set to `false` to skip side-by-side PNG generation/lookup and return only structured USD diff data.
+- **Side-by-side image resolution order (`side_by_side_image.source`):**
+  1. `cached`: Serves an existing immutable comparison PNG already stored in S3 (`assets/{asset}/diffs/...` or `assets/{asset}/{dept}/diffs/...`).
+  2. `preview_frames`: Reuses frame `0` from each master's existing turntable `.gif` preview without invoking Blender.
+  3. `rendered`: Falls back to `BlenderPreviewRenderer.render_still` (`--frames 1`) when a preview GIF is absent and rendering is enabled.
+  4. `unavailable`: On `/diff`, returns `available: false` with an `unavailable_reason` without failing the structural diff; `/diff/image` returns HTTP `404`.
+- **OpenUSD metrics:** Counts polygon faces via `faceVertexCounts` (no implicit quad triangulation), traverses `Usd.TraverseInstanceProxies()`, falls back to the earliest time sample for animated attributes without a `Default` value, and reports both `UsdShade.Material` additions/removals and direct `MaterialBindingAPI` changes.
 
 ---
 
@@ -193,6 +211,7 @@ python -m pytest tests/test_usd_core.py -v
 python -m pytest tests/test_ams_pipeline.py -v
 python -m pytest tests/test_preview_renderer.py -v
 python -m pytest tests/test_dependency_graph.py -v
+python -m pytest tests/test_asset_diff.py -v
 ```
 
 ---
@@ -222,13 +241,14 @@ usd-ams-api/
 │   │   └── repository.py    # Database queries, recursive CTE impact queries & locking helpers
 │   ├── preview/
 │   │   ├── blender_script.py  # Headless bpy script for 3-point lighting & turntable frames
-│   │   └── renderer.py        # PreviewRendererProtocol & BlenderPreviewRenderer (.gif)
+│   │   ├── diff_image.py      # Pillow frame extraction & labeled side-by-side PNG compositor
+│   │   └── renderer.py        # PreviewRendererProtocol & BlenderPreviewRenderer (.gif / still .png)
 │   ├── storage/
 │   │   ├── client.py        # Boto3 / SeaweedFS S3 implementation
 │   │   ├── paths.py         # Deterministic S3 key conventions & cross-asset URI parsing
 │   │   └── storage.py       # StorageClientProtocol interface
 │   ├── usd/
-│   │   └── core.py          # OpenUSD metadata, sanity checks, dependency graph analysis, Component Assembly, USDZ
+│   │   └── core.py          # OpenUSD metadata, sanity checks, dependency graph, stage diff, Component Assembly, USDZ
 │   ├── worker/
 │   │   ├── tasks.py         # Celery build_master task with Redis lock & NullPool DB engine
 │   │   └── worker.py        # Celery app configuration
@@ -239,6 +259,7 @@ usd-ams-api/
 ├── tests/                   # Automated pytest suite & minimalist USD fixtures
 │   ├── fixtures/            # Minimalist cube_model, cube_rig, cube_lookdev, and albedo texture
 │   ├── test_ams_pipeline.py
+│   ├── test_asset_diff.py
 │   ├── test_dependency_graph.py
 │   ├── test_preview_renderer.py
 │   └── test_usd_core.py

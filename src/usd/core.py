@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from pxr import Kind, Sdf, Tf, Usd, UsdGeom, UsdUtils, UsdValidation
+from pxr import Kind, Sdf, Tf, Usd, UsdGeom, UsdShade, UsdUtils, UsdValidation
 
 from config.settings import settings
 
@@ -725,3 +725,291 @@ class UsdCore:
             "tree": tree,
             "has_cycles": has_cycles,
         }
+
+    @staticmethod
+    def inspect_stage_snapshot(file_path: str) -> dict[str, Any]:
+        """Extract geometry metrics, prim hierarchy, materials, and bindings from a USD stage."""
+        stage = _open_stage_checked(file_path)
+        return _extract_stage_snapshot(stage)
+
+    @staticmethod
+    def diff_stages(
+        v1_usd_path: str,
+        v2_usd_path: str,
+        include_tree: bool = True,
+    ) -> dict[str, Any]:
+        """Compare two composed OpenUSD stages and report geometry, prim-tree, and material diffs."""
+        stage_v1 = _open_stage_checked(v1_usd_path)
+        stage_v2 = _open_stage_checked(v2_usd_path)
+
+        snap_v1 = _extract_stage_snapshot(stage_v1)
+        snap_v2 = _extract_stage_snapshot(stage_v2)
+
+        geometry = _compute_geometry_diff(snap_v1["meshes"], snap_v2["meshes"])
+        prim_tree = _compute_prim_tree_diff(
+            snap_v1["prims"], snap_v2["prims"], include_tree=include_tree
+        )
+        materials = _compute_material_diff(
+            snap_v1["materials"],
+            snap_v2["materials"],
+            snap_v1["material_bindings"],
+            snap_v2["material_bindings"],
+        )
+
+        return {
+            "geometry": geometry,
+            "prim_tree": prim_tree,
+            "materials": materials,
+        }
+
+
+def _read_attr_length(attr: Usd.Attribute) -> int:
+    """Return element count for an array attribute at default time or earliest time sample."""
+    if not attr or not attr.IsValid():
+        return 0
+    value = attr.Get(Usd.TimeCode.Default())
+    if value is None:
+        samples = attr.GetTimeSamples()
+        if samples:
+            value = attr.Get(samples[0])
+    return len(value) if value is not None else 0
+
+
+def _sample_mesh_counts(mesh: UsdGeom.Mesh) -> tuple[int, int]:
+    """Return (vertex_count, polygon_count) for a UsdGeom.Mesh without triangulating quads."""
+    vertices = _read_attr_length(mesh.GetPointsAttr())
+    polygons = _read_attr_length(mesh.GetFaceVertexCountsAttr())
+    return vertices, polygons
+
+
+def _extract_stage_snapshot(stage: Usd.Stage) -> dict[str, Any]:
+    """Traverse active prims (including instance proxies) to collect structural metadata."""
+    prims: dict[str, dict[str, Any]] = {}
+    meshes: dict[str, dict[str, int]] = {}
+    materials: set[str] = set()
+    material_bindings: dict[str, str] = {}
+
+    for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
+        path = str(prim.GetPath())
+        kind = Usd.ModelAPI(prim).GetKind() or None
+        prims[path] = {
+            "path": path,
+            "name": prim.GetName(),
+            "type_name": prim.GetTypeName() or "",
+            "kind": kind,
+        }
+
+        if prim.IsA(UsdGeom.Mesh):
+            vertices, polygons = _sample_mesh_counts(UsdGeom.Mesh(prim))
+            meshes[path] = {"vertices": vertices, "polygons": polygons}
+
+        if prim.IsA(UsdShade.Material):
+            materials.add(path)
+
+        if prim.HasAPI(UsdShade.MaterialBindingAPI):
+            binding = UsdShade.MaterialBindingAPI(prim).GetDirectBinding()
+            bound_path = binding.GetMaterialPath()
+            if bound_path and not bound_path.isEmpty:
+                material_bindings[path] = str(bound_path)
+
+    return {
+        "prims": prims,
+        "meshes": meshes,
+        "materials": sorted(materials),
+        "material_bindings": material_bindings,
+    }
+
+
+def _compute_geometry_diff(
+    v1_meshes: dict[str, dict[str, int]],
+    v2_meshes: dict[str, dict[str, int]],
+) -> dict[str, Any]:
+    """Compute aggregate and per-mesh vertex/polygon deltas between two mesh maps."""
+    v1_vertices = sum(m["vertices"] for m in v1_meshes.values())
+    v2_vertices = sum(m["vertices"] for m in v2_meshes.values())
+    v1_polygons = sum(m["polygons"] for m in v1_meshes.values())
+    v2_polygons = sum(m["polygons"] for m in v2_meshes.values())
+
+    mesh_changes: list[dict[str, Any]] = []
+    for path in sorted(set(v1_meshes) | set(v2_meshes)):
+        m1 = v1_meshes.get(path)
+        m2 = v2_meshes.get(path)
+        if m1 is None and m2 is not None:
+            status = "added"
+            verts_1, polys_1 = 0, 0
+            verts_2, polys_2 = m2["vertices"], m2["polygons"]
+        elif m2 is None and m1 is not None:
+            status = "removed"
+            verts_1, polys_1 = m1["vertices"], m1["polygons"]
+            verts_2, polys_2 = 0, 0
+        else:
+            verts_1, polys_1 = m1["vertices"], m1["polygons"]
+            verts_2, polys_2 = m2["vertices"], m2["polygons"]
+            if verts_1 == verts_2 and polys_1 == polys_2:
+                continue
+            status = "modified"
+
+        mesh_changes.append(
+            {
+                "prim_path": path,
+                "status": status,
+                "v1_vertices": verts_1,
+                "v2_vertices": verts_2,
+                "vertices_delta": verts_2 - verts_1,
+                "v1_polygons": polys_1,
+                "v2_polygons": polys_2,
+                "polygons_delta": polys_2 - polys_1,
+            }
+        )
+
+    return {
+        "v1_vertices": v1_vertices,
+        "v2_vertices": v2_vertices,
+        "vertices_delta": v2_vertices - v1_vertices,
+        "v1_polygons": v1_polygons,
+        "v2_polygons": v2_polygons,
+        "polygons_delta": v2_polygons - v1_polygons,
+        "mesh_changes": mesh_changes,
+    }
+
+
+def _compute_prim_tree_diff(
+    v1_prims: dict[str, dict[str, Any]],
+    v2_prims: dict[str, dict[str, Any]],
+    include_tree: bool = True,
+) -> dict[str, Any]:
+    """Compare flat prim maps and optionally assemble a hierarchical status-propagated tree."""
+    v1_paths = set(v1_prims)
+    v2_paths = set(v2_prims)
+
+    added = [
+        {
+            "path": v2_prims[p]["path"],
+            "type_name": v2_prims[p]["type_name"],
+            "kind": v2_prims[p]["kind"],
+        }
+        for p in sorted(v2_paths - v1_paths)
+    ]
+    removed = [
+        {
+            "path": v1_prims[p]["path"],
+            "type_name": v1_prims[p]["type_name"],
+            "kind": v1_prims[p]["kind"],
+        }
+        for p in sorted(v1_paths - v2_paths)
+    ]
+    type_changed = [
+        {
+            "path": p,
+            "v1_type": v1_prims[p]["type_name"],
+            "v2_type": v2_prims[p]["type_name"],
+        }
+        for p in sorted(v1_paths & v2_paths)
+        if v1_prims[p]["type_name"] != v2_prims[p]["type_name"]
+    ]
+
+    tree = _build_prim_diff_tree(v1_prims, v2_prims) if include_tree else None
+    return {
+        "v1_total_prims": len(v1_prims),
+        "v2_total_prims": len(v2_prims),
+        "added": added,
+        "removed": removed,
+        "type_changed": type_changed,
+        "tree": tree,
+    }
+
+
+def _build_prim_diff_tree(
+    v1_prims: dict[str, dict[str, Any]],
+    v2_prims: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Build a sorted prim-hierarchy diff rooted at '/' with ancestor modification propagation."""
+    all_paths = sorted(set(v1_prims) | set(v2_prims))
+    nodes: dict[str, dict[str, Any]] = {
+        "/": {
+            "path": "/",
+            "name": "/",
+            "type_name": "",
+            "previous_type_name": None,
+            "kind": None,
+            "status": "unchanged",
+            "children": [],
+        }
+    }
+
+    for path in all_paths:
+        p1 = v1_prims.get(path)
+        p2 = v2_prims.get(path)
+        if p1 is None and p2 is not None:
+            status = "added"
+            active = p2
+            prev_type = None
+        elif p2 is None and p1 is not None:
+            status = "removed"
+            active = p1
+            prev_type = None
+        elif p1["type_name"] != p2["type_name"]:
+            status = "modified"
+            active = p2
+            prev_type = p1["type_name"]
+        else:
+            status = "unchanged"
+            active = p2
+            prev_type = None
+
+        node = {
+            "path": path,
+            "name": active["name"],
+            "type_name": active["type_name"],
+            "previous_type_name": prev_type,
+            "kind": active["kind"],
+            "status": status,
+            "children": [],
+        }
+        nodes[path] = node
+
+        parent_path = path.rsplit("/", 1)[0] or "/"
+        parent_node = nodes.get(parent_path, nodes["/"])
+        parent_node["children"].append(node)
+
+    def _propagate_status(node: dict[str, Any]) -> bool:
+        descendant_changed = any(_propagate_status(child) for child in node["children"])
+        node_changed = node["status"] != "unchanged"
+        if descendant_changed and node["status"] == "unchanged":
+            node["status"] = "modified"
+        return node_changed or descendant_changed
+
+    _propagate_status(nodes["/"])
+    return nodes["/"]
+
+
+def _compute_material_diff(
+    v1_materials: list[str],
+    v2_materials: list[str],
+    v1_bindings: dict[str, str],
+    v2_bindings: dict[str, str],
+) -> dict[str, Any]:
+    """Compare authored UsdShade.Material sets and direct material bindings."""
+    set_v1 = set(v1_materials)
+    set_v2 = set(v2_materials)
+
+    binding_changes: list[dict[str, Any]] = []
+    for prim_path in sorted(set(v1_bindings) | set(v2_bindings)):
+        mat_1 = v1_bindings.get(prim_path)
+        mat_2 = v2_bindings.get(prim_path)
+        if mat_1 != mat_2:
+            binding_changes.append(
+                {
+                    "prim_path": prim_path,
+                    "v1_material": mat_1,
+                    "v2_material": mat_2,
+                }
+            )
+
+    return {
+        "added": sorted(set_v2 - set_v1),
+        "removed": sorted(set_v1 - set_v2),
+        "v1_materials": sorted(set_v1),
+        "v2_materials": sorted(set_v2),
+        "binding_changes": binding_changes,
+    }

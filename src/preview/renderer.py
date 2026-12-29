@@ -72,6 +72,42 @@ class BlenderPreviewRenderer(PreviewRendererProtocol):
             self._assemble_gif(frame_paths, Path(output_gif_path))
             return output_gif_path
 
+    def render_still(self, usd_path: str, output_png_path: str) -> str:
+        """Render a single deterministic hero-angle PNG frame from a local USD file."""
+        blender_bin = self._resolve_blender_binary()
+        if not Path(usd_path).exists():
+            raise FileNotFoundError(
+                f"USD file not found for still rendering: '{usd_path}'."
+            )
+
+        with tempfile.TemporaryDirectory() as frames_dir:
+            cmd = self._build_blender_command(
+                blender_bin, usd_path, frames_dir, frames=1
+            )
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout_seconds,
+                check=False,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"Blender still render failed (exit={result.returncode}): "
+                    f"{result.stderr.strip() or result.stdout.strip()}"
+                )
+
+            frame_paths = sorted(Path(frames_dir).glob("frame_*.png"))
+            if not frame_paths:
+                raise RuntimeError(
+                    f"Blender completed without producing still frames in '{frames_dir}'."
+                )
+
+            dest_path = Path(output_png_path)
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(frame_paths[0], dest_path)
+            return str(dest_path)
+
     def _resolve_blender_binary(self) -> str:
         resolved = shutil.which(self.blender_executable)
         if resolved:
@@ -84,7 +120,11 @@ class BlenderPreviewRenderer(PreviewRendererProtocol):
         )
 
     def _build_blender_command(
-        self, blender_bin: str, master_usd_path: str, frames_dir: str
+        self,
+        blender_bin: str,
+        master_usd_path: str,
+        frames_dir: str,
+        frames: int | None = None,
     ) -> list[str]:
         return [
             blender_bin,
@@ -100,7 +140,7 @@ class BlenderPreviewRenderer(PreviewRendererProtocol):
             "--output-dir",
             frames_dir,
             "--frames",
-            str(self.frames),
+            str(frames if frames is not None else self.frames),
             "--res-x",
             str(self.resolution_x),
             "--res-y",

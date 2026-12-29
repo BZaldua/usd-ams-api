@@ -49,6 +49,19 @@ class AssetStoragePaths:
     def master_preview_key(asset_name: str, version_str: str) -> str:
         return f"assets/{asset_name}/{asset_name}_master_{version_str}_preview.gif"
 
+    @staticmethod
+    def master_diff_image_key(asset_name: str, v1_str: str, v2_str: str) -> str:
+        return f"assets/{asset_name}/diffs/{asset_name}_master_{v1_str}_vs_{v2_str}.png"
+
+    @staticmethod
+    def version_diff_image_key(
+        asset_name: str, department_name: str, v1_str: str, v2_str: str
+    ) -> str:
+        return (
+            f"assets/{asset_name}/{department_name}/diffs/"
+            f"{asset_name}_{department_name}_{v1_str}_vs_{v2_str}.png"
+        )
+
     @classmethod
     def from_relative_component(cls, asset_name: str, relative_path: str) -> str:
         return f"{cls.asset_prefix(asset_name)}{relative_path.removeprefix('./')}"
