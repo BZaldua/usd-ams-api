@@ -5,19 +5,31 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, Form, Path as ApiPath, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Path as ApiPath,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
 from config.settings import settings
 from src.api.schemas import (
     AssetCreate,
+    AssetDependencyGraphResponse,
     AssetDependencyResponse,
+    AssetDiffResponse,
     AssetResolveManifestResponse,
     AssetResponse,
     AssetsListResponse,
     AssetTypesListResponse,
     DepartmentsResponse,
+    ImpactSummaryResponse,
     VersionResponse,
     VersionsListResponse,
 )
@@ -306,4 +318,111 @@ async def get_asset_preview(asset_id: int, manager: UsdAMS = Depends(get_usd_ams
         filename=f"{asset.name}_preview.gif",
         media_type="image/gif",
         background=BackgroundTask(_remove_file_if_exists, preview_local_file),
+    )
+
+
+@router.get(
+    "/assets/{asset_id}/dependencies/graph",
+    response_model=AssetDependencyGraphResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_asset_dependency_graph(
+    asset_id: int,
+    department_name: str | None = Query(
+        default=None, min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9_]+$"
+    ),
+    version_number: int | None = Query(default=None, ge=1),
+    include_tree: bool = Query(default=True),
+    manager: UsdAMS = Depends(get_usd_ams),
+):
+    """Analyze a USD stage via UsdUtils.ComputeAllDependencies, broken links, and downstream impact."""
+    asset = await manager.get_asset(asset_id)
+    return await manager.analyze_asset_dependencies(
+        asset=asset,
+        department_name=department_name,
+        version_number=version_number,
+        include_tree=include_tree,
+    )
+
+
+@router.get(
+    "/assets/{asset_id}/impact",
+    response_model=ImpactSummaryResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_asset_impact(
+    asset_id: int,
+    department_name: str | None = Query(
+        default=None, min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9_]+$"
+    ),
+    version_number: int | None = Query(default=None, ge=1),
+    manager: UsdAMS = Depends(get_usd_ams),
+):
+    """Return direct and transitive downstream assets and scenes impacted by updating an asset."""
+    asset = await manager.get_asset(asset_id)
+    return await manager.calculate_asset_impact(
+        asset=asset,
+        department_name=department_name,
+        version_number=version_number,
+    )
+
+
+@router.get(
+    "/assets/{asset_id}/diff",
+    response_model=AssetDiffResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def diff_asset_versions(
+    asset_id: int,
+    v1: int = Query(..., ge=1, description="Base USD version number to compare from."),
+    v2: int = Query(..., ge=1, description="Target USD version number to compare to."),
+    department_name: str | None = Query(
+        default=None, min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9_]+$"
+    ),
+    include_tree: bool = Query(default=True),
+    include_image: bool = Query(default=True),
+    manager: UsdAMS = Depends(get_usd_ams),
+):
+    """Compare two USD versions and return geometry deltas, prim-tree changes, added materials, and a side-by-side image."""
+    asset = await manager.get_asset(asset_id)
+    return await manager.diff_asset_versions(
+        asset=asset,
+        v1=v1,
+        v2=v2,
+        department_name=department_name,
+        include_tree=include_tree,
+        include_image=include_image,
+    )
+
+
+@router.get(
+    "/assets/{asset_id}/diff/image",
+    response_class=FileResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_asset_diff_image(
+    asset_id: int,
+    v1: int = Query(..., ge=1, description="Base USD version number to compare from."),
+    v2: int = Query(..., ge=1, description="Target USD version number to compare to."),
+    department_name: str | None = Query(
+        default=None, min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9_]+$"
+    ),
+    manager: UsdAMS = Depends(get_usd_ams),
+):
+    """Download the side-by-side comparison PNG image for two USD versions."""
+    asset = await manager.get_asset(asset_id)
+    cache_dir = str(settings.ensure_workspace_cache())
+    diff_local_file = await manager.resolve_diff_image(
+        asset=asset,
+        v1=v1,
+        v2=v2,
+        download_dir=cache_dir,
+        department_name=department_name,
+    )
+
+    return FileResponse(
+        path=diff_local_file,
+        filename=f"{asset.name}_diff_v{v1:03d}_vs_v{v2:03d}.png",
+        media_type="image/png",
+        background=BackgroundTask(_remove_file_if_exists, diff_local_file),
     )
