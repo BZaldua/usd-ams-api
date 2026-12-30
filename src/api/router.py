@@ -45,6 +45,8 @@ DepartmentPathParam = Annotated[
     ApiPath(min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9_]+$"),
 ]
 
+_VARIANT_PATTERN = r"^[a-zA-Z0-9_]+$"
+
 
 def _remove_file_if_exists(file_path: str) -> None:
     if os.path.exists(file_path):
@@ -143,12 +145,17 @@ async def get_all_departments(asset_id: int, manager: UsdAMS = Depends(get_usd_a
 async def get_asset_versions(
     asset_id: int,
     department_name: DepartmentPathParam,
+    variant_name: str | None = Query(
+        default=None, min_length=1, max_length=64, pattern=_VARIANT_PATTERN
+    ),
     manager: UsdAMS = Depends(get_usd_ams),
 ):
-    """Return list of versions of Asset - Department."""
+    """Return list of versions of Asset - Department, optionally filtered by variant_name."""
     asset = await manager.get_asset(asset_id)
     department = await manager.get_department(department_name, asset_id)
-    versions = await manager.get_versions_for_asset_and_department(asset, department)
+    versions = await manager.get_versions_for_asset_and_department(
+        asset, department, variant_name=variant_name
+    )
     return {"versions": versions}
 
 
@@ -172,11 +179,21 @@ async def publish_usd_version(
     department_name: DepartmentPathParam,
     author: str = Form(..., min_length=1, max_length=64),
     comment: str = Form("", max_length=256),
+    variant_name: str = Form("default", min_length=1, max_length=64),
+    generate_proxy: bool = Form(True),
     file: UploadFile = File(...),
     dependencies: list[UploadFile] = File(default=[]),
     dependency_paths: list[str] = Form(default=[]),
     manager: UsdAMS = Depends(get_usd_ams),
 ):
+    import re
+
+    clean_variant = variant_name.strip()
+    if not re.fullmatch(_VARIANT_PATTERN, clean_variant):
+        raise ValueError(
+            f"Invalid variant_name '{variant_name}'. Only alphanumeric characters and underscores are allowed."
+        )
+
     ext = _extract_usd_extension(file.filename)
     asset = await manager.get_asset(asset_id)
 
@@ -199,6 +216,8 @@ async def publish_usd_version(
             author=author.strip(),
             comment=comment.strip(),
             dependency_files=dep_records,
+            variant_name=clean_variant,
+            generate_proxy=generate_proxy,
         )
     finally:
         if request_staging.exists():
@@ -215,6 +234,7 @@ async def upload_version_dependency(
     department_name: DepartmentPathParam,
     version_number: int,
     relative_path: str = Form(..., min_length=1, max_length=512),
+    variant_name: str = Form("default", min_length=1, max_length=64),
     file: UploadFile = File(...),
     manager: UsdAMS = Depends(get_usd_ams),
 ):
@@ -236,6 +256,7 @@ async def upload_version_dependency(
             relative_path=relative_path,
             local_path=str(temp_dep_path),
             size_bytes=size_bytes,
+            variant_name=variant_name.strip(),
         )
     finally:
         _remove_file_if_exists(str(temp_dep_path))
@@ -250,6 +271,9 @@ async def update_version_review(
     asset_id: int,
     department_name: DepartmentPathParam,
     version_number: int,
+    variant_name: str = Query(
+        default="default", min_length=1, max_length=64, pattern=_VARIANT_PATTERN
+    ),
     reviewer: str = Form(..., min_length=1, max_length=64),
     review_comment: str = Form("", max_length=256),
     review_status: Literal["In progress", "Rejected", "Approved"] = Form(...),
@@ -265,6 +289,7 @@ async def update_version_review(
         review_status,
         reviewer.strip(),
         review_comment.strip() or None,
+        variant_name=variant_name,
     )
 
 
@@ -379,6 +404,10 @@ async def diff_asset_versions(
     department_name: str | None = Query(
         default=None, min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9_]+$"
     ),
+    variants: str | None = Query(
+        default=None,
+        description="Optional variant selections formatted as 'geo:damaged,shading:night'.",
+    ),
     include_tree: bool = Query(default=True),
     include_image: bool = Query(default=True),
     manager: UsdAMS = Depends(get_usd_ams),
@@ -392,6 +421,7 @@ async def diff_asset_versions(
         department_name=department_name,
         include_tree=include_tree,
         include_image=include_image,
+        variants=variants,
     )
 
 
@@ -407,6 +437,10 @@ async def get_asset_diff_image(
     department_name: str | None = Query(
         default=None, min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9_]+$"
     ),
+    variants: str | None = Query(
+        default=None,
+        description="Optional variant selections formatted as 'geo:damaged,shading:night'.",
+    ),
     manager: UsdAMS = Depends(get_usd_ams),
 ):
     """Download the side-by-side comparison PNG image for two USD versions."""
@@ -418,6 +452,7 @@ async def get_asset_diff_image(
         v2=v2,
         download_dir=cache_dir,
         department_name=department_name,
+        variants=variants,
     )
 
     return FileResponse(

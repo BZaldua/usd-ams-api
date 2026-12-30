@@ -254,6 +254,12 @@ def test_asset_storage_paths_diff_image_keys():
         == "assets/robot/diffs/robot_master_v001_vs_v003.png"
     )
     assert (
+        AssetStoragePaths.master_diff_image_key(
+            "robot", "v001", "v003", variants_slug="geo-damaged_shading-night"
+        )
+        == "assets/robot/diffs/robot_master_v001_vs_v003_geo-damaged_shading-night.png"
+    )
+    assert (
         AssetStoragePaths.version_diff_image_key("robot", "model", "v001", "v002")
         == "assets/robot/model/diffs/robot_model_v001_vs_v002.png"
     )
@@ -489,13 +495,18 @@ async def test_api_diff_endpoints_and_errors(tmp_path: Path):
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test"
         ) as client:
-            resp = await client.get("/api/v1/assets/1/diff?v1=1&v2=3&include_tree=false")
+            resp = await client.get(
+                "/api/v1/assets/1/diff?v1=1&v2=3&include_tree=false&variants=geo:damaged,shading:night"
+            )
             assert resp.status_code == 200
             body = resp.json()
             assert body["geometry"]["vertices_delta"] == 16
             assert body["geometry"]["polygons_delta"] == 4
             assert body["materials"]["added"] == ["/Robot/Materials/ChromeMat"]
             assert body["side_by_side_image"]["available"] is True
+            assert fake_manager.diff_asset_versions.call_args.kwargs["variants"] == (
+                "geo:damaged,shading:night"
+            )
 
             invalid_resp = await client.get("/api/v1/assets/1/diff?v1=0&v2=3")
             assert invalid_resp.status_code == 422

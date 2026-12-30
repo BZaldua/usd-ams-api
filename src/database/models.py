@@ -117,12 +117,17 @@ class Version(Base):
     department_id: Mapped[int] = mapped_column(
         ForeignKey("departments.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    variant_name: Mapped[str] = mapped_column(
+        String(64), default="default", nullable=False, index=True
+    )
     version_number: Mapped[int] = mapped_column(
         Integer, nullable=False
     )  # v001, v002...
 
-    # S3 Object Storage Key Path (e.g.: assets/hero_character/model/hero_character_model_v001.usdc)
+    # S3 Object Storage Key Path (e.g.: assets/hero_character/model/variants/default/v001/hero_character_model_default_v001.usdc)
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
+    generate_proxy: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    has_proxy: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     # USD Technical Metadata
     usd_format: Mapped[str] = mapped_column(String(8), nullable=False)  # usda, usdc, usd
@@ -163,7 +168,10 @@ class Version(Base):
 
     __table_args__ = (
         UniqueConstraint(
-            "department_id", "version_number", name="uq_department_version"
+            "department_id",
+            "variant_name",
+            "version_number",
+            name="uq_department_variant_version",
         ),
     )
 
@@ -184,6 +192,7 @@ class MasterAssembly(Base):
     )
     checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     component_versions: Mapped[dict] = mapped_column(JSON, nullable=False)
+    variants_manifest: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -11,6 +12,16 @@ def _parse_csv_env(env_var: str, default: list[str]) -> list[str]:
     if not raw_value:
         return list(default)
     return [item.strip() for item in raw_value.split(",") if item.strip()]
+
+
+def _parse_json_dict_env(env_var: str, default: dict[str, str]) -> dict[str, str]:
+    raw_value = os.getenv(env_var)
+    if not raw_value:
+        return dict(default)
+    parsed = json.loads(raw_value)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Environment variable '{env_var}' must be a JSON object.")
+    return {str(k).strip().lower(): str(v).strip() for k, v in parsed.items()}
 
 
 class Settings:
@@ -52,6 +63,17 @@ class Settings:
     LAYER_STRENGTH_ORDER: list[str] = _parse_csv_env(
         "LAYER_STRENGTH_ORDER", ["anim", "cfx", "rig", "lookdev", "model"]
     )
+
+    # VariantSets & Proxy mesh generation
+    DEPARTMENT_VARIANT_SETS: dict[str, str] = _parse_json_dict_env(
+        "DEPARTMENT_VARIANT_SETS", {"model": "geo", "lookdev": "shading"}
+    )
+    DEFAULT_VARIANT_NAME: str = os.getenv("DEFAULT_VARIANT_NAME", "default")
+    PROXY_ENABLED: bool = os.getenv("PROXY_ENABLED", "True").lower() in (
+        "true",
+        "1",
+    )
+    PROXY_DECIMATE_RATIO: float = float(os.getenv("PROXY_DECIMATE_RATIO", "0.15"))
 
     # Studio OpenUSD pipeline standards
     STUDIO_UP_AXIS: str = os.getenv("STUDIO_UP_AXIS", "Y").upper()

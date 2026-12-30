@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from pxr import Kind, Sdf, Tf, Usd, UsdGeom, UsdShade, UsdUtils, UsdValidation
+from pxr import Gf, Kind, Sdf, Tf, Usd, UsdGeom, UsdShade, UsdUtils, UsdValidation, Vt
 
 from config.settings import settings
 
@@ -194,9 +194,12 @@ def _resolve_relative_to_layer(layer: Sdf.Layer, authored_path: str) -> str:
 
 
 def _extract_prim_spec_arcs(
-    layer: Sdf.Layer, prim_spec: Sdf.PrimSpec, arcs: list[dict[str, Any]]
+    layer: Sdf.Layer,
+    prim_spec: Sdf.PrimSpec,
+    arcs: list[dict[str, Any]],
+    variant_context: str | None = None,
 ) -> None:
-    """Recursively collect references, payloads, and asset attributes from an Sdf.PrimSpec."""
+    """Recursively collect references, payloads, asset attributes, and VariantSet arcs."""
     prim_path = str(prim_spec.path)
 
     for ref in _iter_list_op_items(prim_spec.referenceList):
@@ -207,6 +210,7 @@ def _extract_prim_spec_arcs(
                     "resolved_path": _resolve_relative_to_layer(layer, ref.assetPath),
                     "arc_type": "reference",
                     "prim_path": prim_path,
+                    "variant_context": variant_context,
                 }
             )
 
@@ -220,6 +224,7 @@ def _extract_prim_spec_arcs(
                     ),
                     "arc_type": "payload",
                     "prim_path": prim_path,
+                    "variant_context": variant_context,
                 }
             )
 
@@ -249,11 +254,23 @@ def _extract_prim_spec_arcs(
                     "resolved_path": resolved,
                     "arc_type": "asset_attr",
                     "prim_path": f"{prim_path}.{prop.name}",
+                    "variant_context": variant_context,
                 }
             )
 
     for child_spec in prim_spec.nameChildren:
-        _extract_prim_spec_arcs(layer, child_spec, arcs)
+        _extract_prim_spec_arcs(layer, child_spec, arcs, variant_context=variant_context)
+
+    for vset_spec in prim_spec.variantSets.values():
+        for variant_spec in vset_spec.variants.values():
+            token = f"{vset_spec.name}:{variant_spec.name}"
+            next_context = f"{variant_context}/{token}" if variant_context else token
+            _extract_prim_spec_arcs(
+                layer,
+                variant_spec.primSpec,
+                arcs,
+                variant_context=next_context,
+            )
 
 
 def _extract_layer_arcs(layer: Sdf.Layer) -> list[dict[str, Any]]:
@@ -267,6 +284,7 @@ def _extract_layer_arcs(layer: Sdf.Layer) -> list[dict[str, Any]]:
                     "resolved_path": _resolve_relative_to_layer(layer, sub_path),
                     "arc_type": "sublayer",
                     "prim_path": None,
+                    "variant_context": None,
                 }
             )
 
@@ -274,6 +292,130 @@ def _extract_layer_arcs(layer: Sdf.Layer) -> list[dict[str, Any]]:
         _extract_prim_spec_arcs(layer, root_prim, arcs)
 
     return arcs
+
+
+def _to_relative_asset_path(asset_name: str, storage_key: str) -> str:
+    asset_prefix = f"assets/{asset_name}/"
+    return (
+        f"./{storage_key[len(asset_prefix):]}"
+        if storage_key.startswith(asset_prefix)
+        else storage_key
+    )
+
+
+def _ordered_variant_names(variant_names: list[str]) -> list[str]:
+    default_name = settings.DEFAULT_VARIANT_NAME
+    return sorted(
+        variant_names,
+        key=lambda name: (0 if name == default_name else 1, name),
+    )
+
+
+def _compute_extents_hint_across_variants(
+    root_prim: Usd.Prim,
+    geo_vset: Usd.VariantSet | None,
+    geo_variant_names: list[str],
+    output_dir: str,
+    rel_paths_to_check: list[str],
+) -> None:
+    """Compute and author UsdGeom.ModelAPI extentsHint covering all geo variants."""
+    any_local_exists = any(
+        os.path.exists(os.path.join(output_dir, rel.removeprefix("./")))
+        for rel in rel_paths_to_check
+    )
+    if not any_local_exists:
+        return
+
+    purposes = [
+        UsdGeom.Tokens.default_,
+        UsdGeom.Tokens.render,
+        UsdGeom.Tokens.proxy,
+    ]
+    bbox_cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), purposes)
+    model_api = UsdGeom.ModelAPI(root_prim)
+
+    def _merge_hint_array(
+        accum: list[Gf.Vec3f] | None, current: list[Gf.Vec3f]
+    ) -> list[Gf.Vec3f]:
+        if accum is None:
+            return [Gf.Vec3f(v) for v in current]
+        merged: list[Gf.Vec3f] = []
+        for idx in range(0, min(len(accum), len(current)), 2):
+            acc_lo, acc_hi = accum[idx], accum[idx + 1]
+            cur_lo, cur_hi = current[idx], current[idx + 1]
+            acc_valid = (
+                acc_lo[0] <= acc_hi[0]
+                and acc_lo[1] <= acc_hi[1]
+                and acc_lo[2] <= acc_hi[2]
+            )
+            cur_valid = (
+                cur_lo[0] <= cur_hi[0]
+                and cur_lo[1] <= cur_hi[1]
+                and cur_lo[2] <= cur_hi[2]
+            )
+            if acc_valid and cur_valid:
+                merged.append(
+                    Gf.Vec3f(
+                        min(acc_lo[0], cur_lo[0]),
+                        min(acc_lo[1], cur_lo[1]),
+                        min(acc_lo[2], cur_lo[2]),
+                    )
+                )
+                merged.append(
+                    Gf.Vec3f(
+                        max(acc_hi[0], cur_hi[0]),
+                        max(acc_hi[1], cur_hi[1]),
+                        max(acc_hi[2], cur_hi[2]),
+                    )
+                )
+            elif cur_valid:
+                merged.extend([Gf.Vec3f(cur_lo), Gf.Vec3f(cur_hi)])
+            else:
+                merged.extend([Gf.Vec3f(acc_lo), Gf.Vec3f(acc_hi)])
+        return merged
+
+    if geo_vset is not None and geo_variant_names:
+        original_selection = geo_vset.GetVariantSelection()
+        merged_hints: list[Gf.Vec3f] | None = None
+        try:
+            for variant_name in geo_variant_names:
+                geo_vset.SetVariantSelection(variant_name)
+                bbox_cache.Clear()
+                hints = list(model_api.ComputeExtentsHint(bbox_cache))
+                if hints:
+                    merged_hints = _merge_hint_array(merged_hints, hints)
+        finally:
+            if original_selection:
+                geo_vset.SetVariantSelection(original_selection)
+        if merged_hints:
+            model_api.SetExtentsHint(Vt.Vec3fArray(merged_hints))
+    else:
+        hints = model_api.ComputeExtentsHint(bbox_cache)
+        if hints:
+            model_api.SetExtentsHint(hints)
+
+
+def _apply_variant_selections(
+    stage: Usd.Stage, variant_selections: dict[str, str] | None
+) -> None:
+    """Apply requested VariantSet selections on the stage defaultPrim."""
+    if not variant_selections:
+        return
+    default_prim = stage.GetDefaultPrim()
+    if not default_prim or not default_prim.IsValid():
+        return
+    vsets = default_prim.GetVariantSets()
+    for vset_name, variant_name in variant_selections.items():
+        if not vsets.HasVariantSet(vset_name):
+            continue
+        vset = vsets.GetVariantSet(vset_name)
+        if variant_name not in vset.GetVariantNames():
+            available = ", ".join(vset.GetVariantNames())
+            raise ValueError(
+                f"Variant '{variant_name}' does not exist in VariantSet '{vset_name}'. "
+                f"Available variants: {available}."
+            )
+        vset.SetVariantSelection(variant_name)
 
 
 class UsdCore:
@@ -356,11 +498,14 @@ class UsdCore:
         master_version_str: str = "v001",
         up_axis: str = "Y",
         meters_per_unit: float = 1.0,
+        variant_components: dict[str, dict[str, str]] | None = None,
+        proxy_components: dict[str, str] | None = None,
     ) -> str:
         """
         Create an immutable OpenUSD Component Assembly master file.
-        Uses Kind='component', ModelAPI assetInfo, Payload for 'model' geometry,
-        and LIVRPS-ordered References for downstream department overrides.
+        Uses Kind='component', ModelAPI assetInfo, VariantSets ('geo', 'shading'),
+        Payload for high-res 'render' geometry, always-loaded Reference for 'proxy',
+        LIVRPS-ordered References for downstream overrides, and precomputed extentsHint.
         """
         os.makedirs(output_dir, exist_ok=True)
         master_filename = f"{asset_name}_master_{master_version_str}.usda"
@@ -384,9 +529,91 @@ class UsdCore:
         model_api.SetAssetIdentifier(Sdf.AssetPath(f"./{master_filename}"))
         model_api.SetAssetVersion(master_version_str)
 
+        dept_variant_sets = settings.DEPARTMENT_VARIANT_SETS
+        default_variant = settings.DEFAULT_VARIANT_NAME
+        resolved_variants: dict[str, dict[str, str]] = {}
+        if variant_components is not None:
+            for dept, mapping in variant_components.items():
+                if mapping:
+                    resolved_variants[dept] = dict(mapping)
+        else:
+            for dept, storage_key in components.items():
+                if dept in dept_variant_sets:
+                    resolved_variants[dept] = {default_variant: storage_key}
+
+        proxies = dict(proxy_components or {})
+        rel_paths_for_extents: list[str] = []
+        geo_vset: Usd.VariantSet | None = None
+        geo_variant_names: list[str] = []
+        has_render_scope = False
+
+        # Author VariantSets in deterministic order (model -> geo first, then lookdev -> shading)
+        variant_depts = [
+            dept for dept in ("model", "lookdev") if dept in resolved_variants
+        ] + [
+            dept
+            for dept in sorted(resolved_variants)
+            if dept not in ("model", "lookdev") and dept in dept_variant_sets
+        ]
+
+        for dept in variant_depts:
+            vset_name = dept_variant_sets[dept]
+            variants_map = resolved_variants[dept]
+            ordered_names = _ordered_variant_names(list(variants_map.keys()))
+            if not ordered_names:
+                continue
+
+            vset = root_prim.GetVariantSets().AddVariantSet(vset_name)
+            for vname in ordered_names:
+                vset.AddVariant(vname)
+                vset.SetVariantSelection(vname)
+                rel_path = _to_relative_asset_path(asset_name, variants_map[vname])
+                with vset.GetVariantEditContext():
+                    if dept == "model":
+                        has_render_scope = True
+                        render_prim = stage.DefinePrim(
+                            f"/{root_prim_name}/render", "Xform"
+                        )
+                        UsdGeom.Imageable(render_prim).CreatePurposeAttr(
+                            UsdGeom.Tokens.render
+                        )
+                        render_prim.GetPayloads().AddPayload(rel_path)
+                        rel_paths_for_extents.append(rel_path)
+
+                        proxy_key = proxies.get(vname)
+                        if proxy_key:
+                            proxy_rel = _to_relative_asset_path(asset_name, proxy_key)
+                            proxy_prim = stage.DefinePrim(
+                                f"/{root_prim_name}/proxy", "Xform"
+                            )
+                            UsdGeom.Imageable(proxy_prim).CreatePurposeAttr(
+                                UsdGeom.Tokens.proxy
+                            )
+                            proxy_prim.GetReferences().AddReference(proxy_rel)
+                            rel_paths_for_extents.append(proxy_rel)
+                    else:
+                        # Downstream variant sets (e.g., lookdev -> shading) target /root/render
+                        # so authored MaterialBindingAPI paths compose over the high-res geometry.
+                        target_prim = stage.OverridePrim(f"/{root_prim_name}/render")
+                        target_prim.GetReferences().AddReference(rel_path)
+
+            selected = (
+                default_variant if default_variant in ordered_names else ordered_names[0]
+            )
+            vset.SetVariantSelection(selected)
+            if dept == "model":
+                geo_vset = vset
+                geo_variant_names = ordered_names
+
+        # Author non-variant department references in LIVRPS strength order
         strength_order = settings.LAYER_STRENGTH_ORDER
-        ordered_depts = sorted(
-            components.keys(),
+        non_variant_depts = [
+            dept
+            for dept in components.keys()
+            if dept not in dept_variant_sets and dept not in resolved_variants
+        ]
+        ordered_non_variant_depts = sorted(
+            non_variant_depts,
             key=lambda dept: (
                 strength_order.index(dept)
                 if dept in strength_order
@@ -394,26 +621,57 @@ class UsdCore:
                 dept,
             ),
         )
-
-        asset_prefix = f"assets/{asset_name}/"
-        for dept in ordered_depts:
-            storage_key = components[dept]
-            relative_path = (
-                f"./{storage_key[len(asset_prefix):]}"
-                if storage_key.startswith(asset_prefix)
-                else storage_key
-            )
-            if dept == "model":
-                root_prim.GetPayloads().AddPayload(relative_path)
+        for dept in ordered_non_variant_depts:
+            rel_path = _to_relative_asset_path(asset_name, components[dept])
+            if has_render_scope:
+                target_prim = stage.OverridePrim(f"/{root_prim_name}/render")
             else:
-                root_prim.GetReferences().AddReference(relative_path)
+                target_prim = root_prim
+            target_prim.GetReferences().AddReference(rel_path)
+
+        _compute_extents_hint_across_variants(
+            root_prim=root_prim,
+            geo_vset=geo_vset,
+            geo_variant_names=geo_variant_names,
+            output_dir=output_dir,
+            rel_paths_to_check=rel_paths_for_extents,
+        )
 
         stage.GetRootLayer().Save()
         return master_usd_path
 
     @staticmethod
+    def create_variant_override_layer(
+        master_usd_path: str,
+        output_usd_path: str,
+        variant_selections: dict[str, str],
+    ) -> str:
+        """Create a lightweight wrapper USDA layer applying VariantSet selections for rendering."""
+        base_stage = _open_stage_checked(master_usd_path)
+        default_prim = base_stage.GetDefaultPrim()
+        if not default_prim or not default_prim.IsValid():
+            raise ValueError(f"Master stage '{master_usd_path}' has no defaultPrim.")
+
+        if os.path.exists(output_usd_path):
+            os.remove(output_usd_path)
+
+        override_stage = Usd.Stage.CreateNew(output_usd_path)
+        UsdGeom.SetStageUpAxis(override_stage, UsdGeom.GetStageUpAxis(base_stage))
+        UsdGeom.SetStageMetersPerUnit(
+            override_stage, UsdGeom.GetStageMetersPerUnit(base_stage)
+        )
+        override_stage.GetRootLayer().subLayerPaths = [
+            os.path.abspath(master_usd_path).replace("\\", "/")
+        ]
+        prim_override = override_stage.OverridePrim(default_prim.GetPath())
+        override_stage.SetDefaultPrim(prim_override)
+        _apply_variant_selections(override_stage, variant_selections)
+        override_stage.GetRootLayer().Save()
+        return output_usd_path
+
+    @staticmethod
     def extract_master_dependencies(master_file_path: str) -> list[str]:
-        """Inspect a master USD layer directly to list relative component paths in order."""
+        """Inspect a master USD layer directly (including all VariantSets) to list relative paths."""
         layer = Sdf.Layer.FindOrOpen(master_file_path)
         if not layer:
             raise ValueError(
@@ -428,14 +686,22 @@ class UsdCore:
                 seen.add(asset_path)
                 paths.append(asset_path)
 
-        for sub_path in layer.subLayerPaths:
-            _append_unique(sub_path)
-
-        for prim_spec in layer.rootPrims:
+        def _walk_prim_spec(prim_spec: Sdf.PrimSpec) -> None:
             for ref in _iter_list_op_items(prim_spec.referenceList):
                 _append_unique(ref.assetPath)
             for payload in _iter_list_op_items(prim_spec.payloadList):
                 _append_unique(payload.assetPath)
+            for child in prim_spec.nameChildren:
+                _walk_prim_spec(child)
+            for vset in prim_spec.variantSets.values():
+                for variant in vset.variants.values():
+                    _walk_prim_spec(variant.primSpec)
+
+        for sub_path in layer.subLayerPaths:
+            _append_unique(sub_path)
+
+        for prim_spec in layer.rootPrims:
+            _walk_prim_spec(prim_spec)
 
         return paths
 
@@ -531,6 +797,7 @@ class UsdCore:
             arc_type: str,
             prim_path: str | None,
             reason: str,
+            variant_context: str | None = None,
         ) -> None:
             key = (source_path, authored_path, prim_path)
             if key not in broken_keys:
@@ -542,6 +809,7 @@ class UsdCore:
                         "normalized_path": norm_path,
                         "arc_type": arc_type,
                         "prim_path": prim_path,
+                        "variant_context": variant_context,
                         "reason": reason,
                     }
                 )
@@ -581,6 +849,7 @@ class UsdCore:
                         "authored_path": arc["authored_path"],
                         "arc_type": arc["arc_type"],
                         "prim_path": arc["prim_path"],
+                        "variant_context": arc.get("variant_context"),
                         "status": status,
                     }
                 )
@@ -592,6 +861,7 @@ class UsdCore:
                         arc_type=arc["arc_type"],
                         prim_path=arc["prim_path"],
                         reason=reason,
+                        variant_context=arc.get("variant_context"),
                     )
 
         def _build_node(
@@ -600,6 +870,7 @@ class UsdCore:
             arc_type: str,
             prim_path: str | None,
             active_stack: set[str],
+            variant_context: str | None = None,
         ) -> dict[str, Any]:
             nonlocal has_cycles
             if norm_path in active_stack:
@@ -610,6 +881,7 @@ class UsdCore:
                     "node_type": "layer",
                     "arc_type": arc_type,
                     "prim_path": prim_path,
+                    "variant_context": variant_context,
                     "status": "cycle",
                     "is_shared": False,
                     "children": [],
@@ -623,6 +895,7 @@ class UsdCore:
                     "node_type": "layer",
                     "arc_type": arc_type,
                     "prim_path": prim_path,
+                    "variant_context": variant_context,
                     "status": "ok",
                     "is_shared": True,
                     "children": [],
@@ -635,6 +908,7 @@ class UsdCore:
                 "node_type": "layer",
                 "arc_type": arc_type,
                 "prim_path": prim_path,
+                "variant_context": variant_context,
                 "status": "ok",
                 "is_shared": False,
                 "children": [],
@@ -655,6 +929,7 @@ class UsdCore:
                         arc["arc_type"],
                         arc["prim_path"],
                         next_stack,
+                        variant_context=arc.get("variant_context"),
                     )
                 else:
                     child = {
@@ -663,6 +938,7 @@ class UsdCore:
                         "node_type": node_type,
                         "arc_type": arc["arc_type"],
                         "prim_path": arc["prim_path"],
+                        "variant_context": arc.get("variant_context"),
                         "status": status,
                         "is_shared": False,
                         "children": [],
@@ -737,10 +1013,14 @@ class UsdCore:
         v1_usd_path: str,
         v2_usd_path: str,
         include_tree: bool = True,
+        variant_selections: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Compare two composed OpenUSD stages and report geometry, prim-tree, and material diffs."""
         stage_v1 = _open_stage_checked(v1_usd_path)
         stage_v2 = _open_stage_checked(v2_usd_path)
+
+        _apply_variant_selections(stage_v1, variant_selections)
+        _apply_variant_selections(stage_v2, variant_selections)
 
         snap_v1 = _extract_stage_snapshot(stage_v1)
         snap_v2 = _extract_stage_snapshot(stage_v2)

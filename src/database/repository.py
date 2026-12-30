@@ -93,27 +93,39 @@ class AssetRepository:
         return asset
 
     async def get_versions_by_asset_id_and_department_id(
-        self, asset_id: int, department_id: int
+        self,
+        asset_id: int,
+        department_id: int,
+        variant_name: str | None = None,
     ) -> List[Version]:
-        """Get all versions of a specific department belonging to an asset."""
+        """Get all versions of a specific department belonging to an asset, optionally scoped by variant."""
+        filters = [
+            Department.asset_id == asset_id,
+            Version.department_id == department_id,
+        ]
+        if variant_name is not None:
+            filters.append(Version.variant_name == variant_name)
+
         query = (
             self._version_base_query()
-            .where(
-                Department.asset_id == asset_id,
-                Version.department_id == department_id,
-            )
-            .order_by(Version.version_number.asc())
+            .where(*filters)
+            .order_by(Version.variant_name.asc(), Version.version_number.asc())
         )
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
     async def get_version_by_asset_and_department(
-        self, asset_id: int, department_id: int, version_number: int
+        self,
+        asset_id: int,
+        department_id: int,
+        version_number: int,
+        variant_name: str = "default",
     ) -> Optional[Version]:
-        """Retrieve a specific version scoped strictly by asset, department, and version number."""
+        """Retrieve a specific version scoped strictly by asset, department, variant, and version number."""
         query = self._version_base_query().where(
             Department.asset_id == asset_id,
             Version.department_id == department_id,
+            Version.variant_name == variant_name,
             Version.version_number == version_number,
         )
         result = await self.session.execute(query)
@@ -130,15 +142,19 @@ class AssetRepository:
         return result.scalar_one_or_none()
 
     async def get_latest_version(
-        self, asset_id: int, department_id: int
+        self,
+        asset_id: int,
+        department_id: int,
+        variant_name: str = "default",
     ) -> Optional[Version]:
-        """Retrieve the single most recent version using native DB ordering (LIMIT 1)."""
+        """Retrieve the single most recent version for a (department, variant) using native DB ordering."""
         query = (
             select(Version)
             .join(Version.department)
             .where(
                 Department.asset_id == asset_id,
                 Version.department_id == department_id,
+                Version.variant_name == variant_name,
             )
             .order_by(Version.version_number.desc())
             .limit(1)
@@ -172,10 +188,10 @@ class AssetRepository:
         count = result.scalar() or 0
         return count == len(unique_depts)
 
-    async def get_latest_component_versions_by_asset(
+    async def get_latest_component_variants_by_asset(
         self, asset_id: int, approved_only: bool = True
-    ) -> Dict[str, Version]:
-        """Retrieve the latest valid Version ORM objects keyed by department name."""
+    ) -> Dict[str, Dict[str, Version]]:
+        """Retrieve the latest valid Version ORM objects grouped by department and variant_name."""
         filters = [Department.asset_id == asset_id]
         if approved_only:
             filters.append(Version.review_status == "Approved")
@@ -183,11 +199,12 @@ class AssetRepository:
         subquery = (
             select(
                 Version.department_id,
+                Version.variant_name,
                 func.max(Version.version_number).label("max_version"),
             )
             .join(Department, Department.id == Version.department_id)
             .where(*filters)
-            .group_by(Version.department_id)
+            .group_by(Version.department_id, Version.variant_name)
             .subquery()
         )
 
@@ -198,12 +215,33 @@ class AssetRepository:
             .join(
                 subquery,
                 (Version.department_id == subquery.c.department_id)
+                & (Version.variant_name == subquery.c.variant_name)
                 & (Version.version_number == subquery.c.max_version),
             )
+            .order_by(Department.name.asc(), Version.variant_name.asc())
         )
 
         result = await self.session.execute(query)
-        return {dept_name: version for dept_name, version in result.all()}
+        grouped: Dict[str, Dict[str, Version]] = {}
+        for dept_name, version in result.all():
+            variant = getattr(version, "variant_name", None) or "default"
+            grouped.setdefault(dept_name, {})[variant] = version
+        return grouped
+
+    async def get_latest_component_versions_by_asset(
+        self, asset_id: int, approved_only: bool = True
+    ) -> Dict[str, Version]:
+        """Retrieve the latest valid default (or first available) Version keyed by department name."""
+        grouped = await self.get_latest_component_variants_by_asset(
+            asset_id, approved_only=approved_only
+        )
+        selected: Dict[str, Version] = {}
+        for dept_name, variants in grouped.items():
+            if "default" in variants:
+                selected[dept_name] = variants["default"]
+            elif variants:
+                selected[dept_name] = next(iter(variants.values()))
+        return selected
 
     async def get_latest_components_by_asset(
         self, asset_id: int, approved_only: bool = True
@@ -276,6 +314,20 @@ class AssetRepository:
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
+    async def get_dependencies_with_layer_keys(
+        self, storage_keys: List[str]
+    ) -> List[tuple[AssetDependency, str]]:
+        """Fetch (AssetDependency, Version.storage_key) pairs for accurate relative staging."""
+        if not storage_keys:
+            return []
+        query = (
+            select(AssetDependency, Version.storage_key)
+            .join(Version, Version.id == AssetDependency.version_id)
+            .where(Version.storage_key.in_(storage_keys))
+        )
+        result = await self.session.execute(query)
+        return [(row[0], row[1]) for row in result.all()]
+
     async def get_checksums_by_storage_keys(
         self, storage_keys: List[str]
     ) -> Dict[str, str]:
@@ -306,20 +358,35 @@ class AssetRepository:
         self.session.add_all(edges)
 
     async def get_master_versions_using_component(
-        self, asset_id: int, department_name: str, version_number: int
+        self,
+        asset_id: int,
+        department_name: str,
+        version_number: int,
+        variant_name: str | None = None,
     ) -> List[int]:
         """Return MasterAssembly version numbers that embed a specific department version."""
+        from config.settings import settings
+
         query = (
             select(MasterAssembly)
             .where(MasterAssembly.asset_id == asset_id)
             .order_by(MasterAssembly.version_number.asc())
         )
         result = await self.session.execute(query)
-        return [
-            master.version_number
-            for master in result.scalars().all()
-            if master.component_versions.get(department_name) == version_number
-        ]
+        variant_set_name = settings.DEPARTMENT_VARIANT_SETS.get(department_name)
+        matched: List[int] = []
+        for master in result.scalars().all():
+            manifest = getattr(master, "variants_manifest", None) or {}
+            if variant_name and variant_set_name and variant_set_name in manifest:
+                if manifest[variant_set_name].get(variant_name) == version_number:
+                    matched.append(master.version_number)
+                    continue
+            if (
+                variant_name is None
+                and master.component_versions.get(department_name) == version_number
+            ):
+                matched.append(master.version_number)
+        return matched
 
     async def get_reverse_impacted_assets(
         self, target_asset_id: int
