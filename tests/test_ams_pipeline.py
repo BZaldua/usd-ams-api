@@ -229,8 +229,12 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
 
     ams.repo.exists_asset_with_departments = AsyncMock(return_value=True)
     ams.repo.get_asset_by_id = AsyncMock(return_value=asset)
-    ams.repo.get_latest_component_versions_by_asset = AsyncMock(
-        return_value={"model": model_ver, "rig": rig_ver, "lookdev": lookdev_ver}
+    ams.repo.get_latest_component_variants_by_asset = AsyncMock(
+        return_value={
+            "model": {"default": model_ver},
+            "rig": {"default": rig_ver},
+            "lookdev": {"default": lookdev_ver},
+        }
     )
     ams.repo.get_next_master_version_number = AsyncMock(return_value=1)
     ams.repo.get_dependencies_by_storage_keys = AsyncMock(return_value=[dep_record])
@@ -250,6 +254,7 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
         preview_storage_key=preview_key,
         checksum_sha256="sha_master",
         component_versions={"model": 1, "rig": 1, "lookdev": 1},
+        variants_manifest={"geo": {"default": 1}, "shading": {"default": 1}},
     )
     ams.repo.get_latest_master_assembly = AsyncMock(return_value=master_record)
     ams.repo.get_checksums_by_storage_keys = AsyncMock(
@@ -265,6 +270,10 @@ async def test_build_master_and_resolve_usdz_plus_manifest(tmp_path: Path):
     assert manifest["master_storage_key"] == master_key
     assert manifest["preview_storage_key"] == preview_key
     assert manifest["preview_url"].startswith("https://storage.local/ams/")
+    assert manifest["variants_manifest"] == {
+        "geo": {"default": 1},
+        "shading": {"default": 1},
+    }
     assert len(manifest["components"]) == 3
     assert {c["checksum_sha256"] for c in manifest["components"]} == {"sha_m", "sha_r", "sha_l"}
     assert manifest["dependencies"][0]["relative_path"] == "textures/albedo.png"
@@ -398,8 +407,167 @@ async def test_publish_usd_with_relative_texture_dependency_passes_sanity_check(
             assert body["version_number"] == 1
             assert body["dependencies"][0]["relative_path"] == "textures/albedo.png"
             assert (
-                "assets/hero_bot/lookdev/dependencies/v001/textures/albedo.png"
+                "assets/hero_bot/lookdev/variants/default/v001/textures/albedo.png"
                 in storage.objects
             )
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_publish_and_assemble_multiple_model_variants_with_proxies(tmp_path: Path):
+    session = _make_session_mock()
+    storage = InMemoryStorageClient()
+
+    class FakeProxyGenerator:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str, float | None]] = []
+
+        def generate_proxy(
+            self,
+            input_usd_path: str,
+            output_proxy_path: str,
+            ratio: float | None = None,
+        ) -> str:
+            self.calls.append((input_usd_path, output_proxy_path, ratio))
+            shutil.copy(PORTFOLIO_ASSET_DIR / "model_proxy.usdc", output_proxy_path)
+            return output_proxy_path
+
+    fake_proxy_gen = FakeProxyGenerator()
+    ams = UsdAMS(session, storage, proxy_generator=fake_proxy_gen)
+
+    asset = Asset(id=1, name="hero_bot", asset_type="character")
+    model_dept = Department(id=10, asset_id=1, name="model")
+    rig_dept = Department(id=11, asset_id=1, name="rig")
+    lookdev_dept = Department(id=12, asset_id=1, name="lookdev")
+
+    ams.get_or_create_department = AsyncMock(
+        side_effect=lambda name, aid, commit=False: {
+            "model": model_dept,
+            "rig": rig_dept,
+            "lookdev": lookdev_dept,
+        }[name]
+    )
+    ams.repo.get_latest_version = AsyncMock(return_value=None)
+
+    created_versions: list[Version] = []
+    orig_add = session.add
+
+    def capture_add(obj):
+        if isinstance(obj, Version):
+            obj.id = len(created_versions) + 1
+            created_versions.append(obj)
+        return orig_add(obj)
+
+    session.add = MagicMock(side_effect=capture_add)
+    ams.repo.get_version_with_review = AsyncMock(
+        side_effect=lambda vid: created_versions[vid - 1]
+    )
+
+    default_model_copy = tmp_path / "model_default.usda"
+    damaged_model_copy = tmp_path / "model_damaged.usda"
+    shutil.copy(PORTFOLIO_ASSET_DIR / "model.usda", default_model_copy)
+    shutil.copy(PORTFOLIO_ASSET_DIR / "model_damaged.usda", damaged_model_copy)
+
+    v_default = await ams.publish_version(
+        asset=asset,
+        department_name="model",
+        local_usd_path=str(default_model_copy),
+        author="Artist A",
+        variant_name="default",
+        generate_proxy=True,
+    )
+    v_damaged = await ams.publish_version(
+        asset=asset,
+        department_name="model",
+        local_usd_path=str(damaged_model_copy),
+        author="Artist B",
+        variant_name="damaged",
+        generate_proxy=True,
+    )
+
+    assert v_default.variant_name == "default"
+    assert v_default.version_number == 1
+    assert (
+        v_default.storage_key
+        == "assets/hero_bot/model/variants/default/v001/hero_bot_model_default_v001.usda"
+    )
+    assert v_damaged.variant_name == "damaged"
+    assert v_damaged.version_number == 1
+    assert (
+        v_damaged.storage_key
+        == "assets/hero_bot/model/variants/damaged/v001/hero_bot_model_damaged_v001.usda"
+    )
+
+    rig_key = "assets/hero_bot/rig/variants/default/v001/hero_bot_rig_default_v001.usda"
+    lookdev_key = "assets/hero_bot/lookdev/variants/default/v001/hero_bot_lookdev_default_v001.usda"
+    storage.objects[rig_key] = (PORTFOLIO_ASSET_DIR / "rig.usda").read_bytes()
+    storage.objects[lookdev_key] = (PORTFOLIO_ASSET_DIR / "lookdev.usda").read_bytes()
+
+    rig_ver = Version(
+        id=10,
+        department_id=11,
+        variant_name="default",
+        version_number=1,
+        storage_key=rig_key,
+        usd_format="usda",
+        up_axis="Y",
+        meters_per_unit=1.0,
+        checksum_sha256="sha_r",
+        author="Rigger",
+        review_status="Approved",
+    )
+    lookdev_ver = Version(
+        id=11,
+        department_id=12,
+        variant_name="default",
+        version_number=1,
+        storage_key=lookdev_key,
+        usd_format="usda",
+        up_axis="Y",
+        meters_per_unit=1.0,
+        checksum_sha256="sha_l",
+        author="Shader",
+        review_status="Approved",
+    )
+    v_default.review_status = "Approved"
+    v_damaged.review_status = "Approved"
+
+    ams.repo.exists_asset_with_departments = AsyncMock(return_value=True)
+    ams.repo.get_asset_by_id = AsyncMock(return_value=asset)
+    ams.repo.get_latest_component_variants_by_asset = AsyncMock(
+        return_value={
+            "model": {"default": v_default, "damaged": v_damaged},
+            "rig": {"default": rig_ver},
+            "lookdev": {"default": lookdev_ver},
+        }
+    )
+    ams.repo.get_next_master_version_number = AsyncMock(return_value=1)
+    ams.repo.get_dependencies_by_storage_keys = AsyncMock(return_value=[])
+
+    captured_masters: list[MasterAssembly] = []
+
+    def capture_master(obj):
+        if isinstance(obj, MasterAssembly):
+            captured_masters.append(obj)
+        return orig_add(obj)
+
+    session.add = MagicMock(side_effect=capture_master)
+
+    master_key = await ams.build_master_usd(1)
+    assert master_key == "assets/hero_bot/hero_bot_master_v001.usda"
+    assert len(fake_proxy_gen.calls) == 2
+    assert v_default.has_proxy is True
+    assert v_damaged.has_proxy is True
+    assert (
+        "assets/hero_bot/model/variants/default/v001/hero_bot_model_default_v001_proxy.usdc"
+        in storage.objects
+    )
+    assert (
+        "assets/hero_bot/model/variants/damaged/v001/hero_bot_model_damaged_v001_proxy.usdc"
+        in storage.objects
+    )
+    assert captured_masters[0].variants_manifest == {
+        "geo": {"default": 1, "damaged": 1},
+        "shading": {"default": 1},
+    }

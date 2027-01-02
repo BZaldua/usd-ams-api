@@ -6,7 +6,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import settings
 from src.database.connection import db_manager
 from src.manager import UsdAMS
-from src.preview import BlenderPreviewRenderer, PreviewRendererProtocol
+from src.preview import (
+    BlenderPreviewRenderer,
+    BlenderProxyGenerator,
+    PreviewRendererProtocol,
+    ProxyGeneratorProtocol,
+)
 from src.storage.client import ObjectStorageClient
 
 
@@ -30,11 +35,20 @@ def get_preview_renderer() -> PreviewRendererProtocol | None:
     return BlenderPreviewRenderer()
 
 
+@lru_cache(maxsize=1)
+def get_proxy_generator() -> ProxyGeneratorProtocol | None:
+    """Return a cached BlenderProxyGenerator when proxy generation is enabled."""
+    if not settings.PROXY_ENABLED:
+        return None
+    return BlenderProxyGenerator()
+
+
 def create_usd_ams(session: AsyncSession) -> UsdAMS:
     return UsdAMS(
         session,
         get_storage_client(),
         preview_renderer=get_preview_renderer(),
+        proxy_generator=get_proxy_generator(),
     )
 
 

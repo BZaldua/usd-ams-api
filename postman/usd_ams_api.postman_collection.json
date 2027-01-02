@@ -1,0 +1,1398 @@
+{
+  "info": {
+    "_postman_id": "d8e4c1b2-7a9f-4e3b-8c6d-2f5a9e1b4c30",
+    "name": "UsdAMS - USD Asset Management API",
+    "description": "End-to-end Postman v2.1.0 collection covering all 15 endpoints of the UsdAMS FastAPI server (`/api/v1`) using the studio portfolio assets under `resources/`.\n\n### Setup\n1. Import both this collection and `usd_ams_api.local.postman_environment.json`.\n2. In Postman, set **Settings -> General -> Working directory** to the repository root so relative POSIX file paths (`resources/asset/...`, `resources/invalid.usda`) resolve cleanly. With Newman, pass `--working-dir .`.\n3. Ensure PostgreSQL, SeaweedFS, Redis, the FastAPI server (`python server.py`), and the Celery worker (`celery -A src.worker.worker.worker_app worker --loglevel=info`) are running.\n\n### Execution Order\nRun folders `01` through `07` sequentially. Folder `03` enqueues asynchronous Celery master-assembly builds; allow the worker to finish before executing folders `04` through `06`.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8000" },
+    { "key": "asset_name", "value": "robot_hero" },
+    { "key": "asset_type", "value": "character" },
+    { "key": "author", "value": "artist_maya" },
+    { "key": "reviewer", "value": "supervisor_dailies" },
+    { "key": "asset_id", "value": "1" },
+    { "key": "model_v1", "value": "1" },
+    { "key": "model_v2", "value": "2" },
+    { "key": "model_damaged_v1", "value": "1" },
+    { "key": "lookdev_v1", "value": "1" },
+    { "key": "lookdev_night_v1", "value": "1" },
+    { "key": "rig_v1", "value": "1" },
+    { "key": "master_v1", "value": "1" },
+    { "key": "master_v2", "value": "2" }
+  ],
+  "item": [
+    {
+      "name": "01 - Assets & Catalog",
+      "description": "Register a character asset and inspect the global asset catalog and types.",
+      "item": [
+        {
+          "name": "Create Asset (robot_hero)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Asset payload contains expected fields', function () {",
+                  "    pm.expect(body).to.have.all.keys('id', 'name', 'asset_type', 'created_at');",
+                  "    pm.expect(body.name).to.eql(pm.variables.get('asset_name'));",
+                  "    pm.expect(body.asset_type).to.eql(pm.variables.get('asset_type'));",
+                  "});",
+                  "pm.collectionVariables.set('asset_id', String(body.id));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{asset_name}}\",\n  \"asset_type\": \"{{asset_type}}\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets"]
+            },
+            "description": "Create the `robot_hero` character asset (or return it idempotently if it already exists with the same type) and store `asset_id`."
+          }
+        },
+        {
+          "name": "List All Assets",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Assets array contains created asset', function () {",
+                  "    pm.expect(body.assets).to.be.an('array').that.is.not.empty;",
+                  "    const assetId = Number(pm.variables.get('asset_id'));",
+                  "    pm.expect(body.assets.some(a => a.id === assetId)).to.be.true;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets"]
+            },
+            "description": "Return all registered assets ordered by ID."
+          }
+        },
+        {
+          "name": "List Asset Types",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Types list includes character', function () {",
+                  "    pm.expect(body.types).to.be.an('array');",
+                  "    pm.expect(body.types).to.include(pm.variables.get('asset_type'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/types",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "types"]
+            },
+            "description": "Return distinct asset types registered in the AMS database."
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Publish & Dependencies",
+      "description": "Publish all valid OpenUSD layers and texture/proxy resources from `resources/asset/` across `model`, `lookdev`, and `rig` departments, including alternate VariantSet branches.",
+      "item": [
+        {
+          "name": "Publish Model Default (v1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Model default version published as Pending', function () {",
+                  "    pm.expect(body.variant_name).to.eql('default');",
+                  "    pm.expect(body.usd_format).to.eql('usda');",
+                  "    pm.expect(body.up_axis).to.eql('Y');",
+                  "    pm.expect(body.meters_per_unit).to.eql(1.0);",
+                  "    pm.expect(body.review_status).to.eql('Pending');",
+                  "    pm.expect(body.generate_proxy).to.be.true;",
+                  "});",
+                  "pm.collectionVariables.set('model_v1', String(body.version_number));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "author", "value": "{{author}}", "type": "text" },
+                { "key": "comment", "value": "Initial stylized low-poly robot model", "type": "text" },
+                { "key": "variant_name", "value": "default", "type": "text" },
+                { "key": "generate_proxy", "value": "true", "type": "text" },
+                { "key": "file", "type": "file", "src": "resources/asset/model.usda" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/publish",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "publish"]
+            },
+            "description": "Validate and publish `resources/asset/model.usda` to the `model` department (`variant_name=default`, `generate_proxy=true`)."
+          }
+        },
+        {
+          "name": "Attach Dependency to Model v1 (Proxy USDC)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Dependency metadata recorded with checksum', function () {",
+                  "    pm.expect(body.relative_path).to.eql('proxies/model_proxy.usdc');",
+                  "    pm.expect(body.checksum_sha256).to.be.a('string').with.lengthOf(64);",
+                  "    pm.expect(body.size_bytes).to.be.above(0);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "relative_path", "value": "proxies/model_proxy.usdc", "type": "text" },
+                { "key": "variant_name", "value": "default", "type": "text" },
+                { "key": "file", "type": "file", "src": "resources/asset/model_proxy.usdc" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/versions/{{model_v1}}/dependencies",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "versions", "{{model_v1}}", "dependencies"]
+            },
+            "description": "Attach `resources/asset/model_proxy.usdc` as an immutable external dependency on the default `model` version."
+          }
+        },
+        {
+          "name": "Publish Model Damaged Variant (v1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Damaged geo variant published', function () {",
+                  "    pm.expect(body.variant_name).to.eql('damaged');",
+                  "    pm.expect(body.review_status).to.eql('Pending');",
+                  "});",
+                  "pm.collectionVariables.set('model_damaged_v1', String(body.version_number));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "author", "value": "{{author}}", "type": "text" },
+                { "key": "comment", "value": "Battle-damaged geo variant (missing antenna, extra debris)", "type": "text" },
+                { "key": "variant_name", "value": "damaged", "type": "text" },
+                { "key": "generate_proxy", "value": "true", "type": "text" },
+                { "key": "file", "type": "file", "src": "resources/asset/model_damaged.usda" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/publish",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "publish"]
+            },
+            "description": "Publish `resources/asset/model_damaged.usda` under the `damaged` variant branch for `VariantSet(\"geo\")`."
+          }
+        },
+        {
+          "name": "Publish Model Default (v2 - Geometry Update)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Second default model version created', function () {",
+                  "    pm.expect(body.variant_name).to.eql('default');",
+                  "    pm.expect(body.version_number).to.be.above(Number(pm.variables.get('model_v1')));",
+                  "});",
+                  "pm.collectionVariables.set('model_v2', String(body.version_number));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "author", "value": "{{author}}", "type": "text" },
+                { "key": "comment", "value": "Updated model topology for department diff comparison", "type": "text" },
+                { "key": "variant_name", "value": "default", "type": "text" },
+                { "key": "generate_proxy", "value": "true", "type": "text" },
+                { "key": "file", "type": "file", "src": "resources/asset/model_damaged.usda" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/publish",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "publish"]
+            },
+            "description": "Publish a second default model version using `resources/asset/model_damaged.usda` so department-level `/diff` between `model_v1` and `model_v2` reports concrete vertex/polygon and prim-tree changes."
+          }
+        },
+        {
+          "name": "Publish Lookdev Default (v1 + Albedo Texture)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Lookdev version includes albedo dependency', function () {",
+                  "    pm.expect(body.variant_name).to.eql('default');",
+                  "    pm.expect(body.dependencies).to.be.an('array').that.is.not.empty;",
+                  "    pm.expect(body.dependencies[0].relative_path).to.eql('textures/albedo.png');",
+                  "});",
+                  "pm.collectionVariables.set('lookdev_v1', String(body.version_number));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "author", "value": "{{author}}", "type": "text" },
+                { "key": "comment", "value": "Base UsdPreviewSurface shader with albedo atlas", "type": "text" },
+                { "key": "variant_name", "value": "default", "type": "text" },
+                { "key": "generate_proxy", "value": "false", "type": "text" },
+                { "key": "file", "type": "file", "src": "resources/asset/lookdev.usda" },
+                { "key": "dependencies", "type": "file", "src": "resources/asset/textures/albedo.png" },
+                { "key": "dependency_paths", "value": "textures/albedo.png", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/lookdev/publish",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "lookdev", "publish"]
+            },
+            "description": "Publish `resources/asset/lookdev.usda` together with its referenced texture `@./textures/albedo.png@` using paired `dependencies` and `dependency_paths` fields."
+          }
+        },
+        {
+          "name": "Publish Lookdev Night Variant (v1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Night shading variant published', function () {",
+                  "    pm.expect(body.variant_name).to.eql('night');",
+                  "    pm.expect(body.review_status).to.eql('Pending');",
+                  "});",
+                  "pm.collectionVariables.set('lookdev_night_v1', String(body.version_number));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "author", "value": "{{author}}", "type": "text" },
+                { "key": "comment", "value": "Night shading variant with dark metallic finish and emissive accents", "type": "text" },
+                { "key": "variant_name", "value": "night", "type": "text" },
+                { "key": "generate_proxy", "value": "false", "type": "text" },
+                { "key": "file", "type": "file", "src": "resources/asset/lookdev_night.usda" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/lookdev/publish",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "lookdev", "publish"]
+            },
+            "description": "Publish `resources/asset/lookdev_night.usda` under the `night` variant branch for `VariantSet(\"shading\")`."
+          }
+        },
+        {
+          "name": "Publish Rig Default (v1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Rig default version published', function () {",
+                  "    pm.expect(body.variant_name).to.eql('default');",
+                  "    pm.expect(body.usd_format).to.eql('usda');",
+                  "    pm.expect(body.review_status).to.eql('Pending');",
+                  "});",
+                  "pm.collectionVariables.set('rig_v1', String(body.version_number));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "author", "value": "{{author}}", "type": "text" },
+                { "key": "comment", "value": "Hierarchical UsdSkel rig bound via SkelBindingAPI", "type": "text" },
+                { "key": "variant_name", "value": "default", "type": "text" },
+                { "key": "generate_proxy", "value": "false", "type": "text" },
+                { "key": "file", "type": "file", "src": "resources/asset/rig.usda" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/rig/publish",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "rig", "publish"]
+            },
+            "description": "Publish `resources/asset/rig.usda` (`Root_Jnt` -> `Torso_Jnt` -> `Head_Jnt`) to the `rig` department."
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Reviews & Version Inspection",
+      "description": "Execute dailies review transitions (`Pending` -> `In progress` -> `Approved`) and inspect departments and version histories. Approving versions triggers asynchronous Celery master-assembly builds (`model` and `rig` required by default).",
+      "item": [
+        {
+          "name": "Review Model Default v1 (In progress)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Review status updated to In progress', function () {",
+                  "    pm.expect(body.review_status).to.eql('In progress');",
+                  "    pm.expect(body.reviews.length).to.be.at.least(2);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "reviewer", "value": "{{reviewer}}", "type": "text" },
+                { "key": "review_comment", "value": "Checking silhouette and UV layout in turntable", "type": "text" },
+                { "key": "review_status", "value": "In progress", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/versions/{{model_v1}}/review?variant_name=default",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "versions", "{{model_v1}}", "review"],
+              "query": [
+                { "key": "variant_name", "value": "default" }
+              ]
+            },
+            "description": "Move `model` default v1 from `Pending` to `In progress` while appending an immutable review entry."
+          }
+        },
+        {
+          "name": "Review Model Default v1 (Approved)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Review status updated to Approved', function () {",
+                  "    pm.expect(body.review_status).to.eql('Approved');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "reviewer", "value": "{{reviewer}}", "type": "text" },
+                { "key": "review_comment", "value": "Approved for rigging and lookdev", "type": "text" },
+                { "key": "review_status", "value": "Approved", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/versions/{{model_v1}}/review?variant_name=default",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "versions", "{{model_v1}}", "review"],
+              "query": [
+                { "key": "variant_name", "value": "default" }
+              ]
+            },
+            "description": "Approve `model` default v1."
+          }
+        },
+        {
+          "name": "Review Lookdev Default v1 (Approved)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.expect(pm.response.json().review_status).to.eql('Approved');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "reviewer", "value": "{{reviewer}}", "type": "text" },
+                { "key": "review_comment", "value": "Albedo texture and metallic response approved", "type": "text" },
+                { "key": "review_status", "value": "Approved", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/lookdev/versions/{{lookdev_v1}}/review?variant_name=default",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "lookdev", "versions", "{{lookdev_v1}}", "review"],
+              "query": [
+                { "key": "variant_name", "value": "default" }
+              ]
+            },
+            "description": "Approve `lookdev` default v1."
+          }
+        },
+        {
+          "name": "Review Rig Default v1 (Approved - Triggers Master v1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.expect(pm.response.json().review_status).to.eql('Approved');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "reviewer", "value": "{{reviewer}}", "type": "text" },
+                { "key": "review_comment", "value": "Skinning and joint hierarchy approved; build master", "type": "text" },
+                { "key": "review_status", "value": "Approved", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/rig/versions/{{rig_v1}}/review?variant_name=default",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "rig", "versions", "{{rig_v1}}", "review"],
+              "query": [
+                { "key": "variant_name", "value": "default" }
+              ]
+            },
+            "description": "Approve `rig` default v1. With `model` and `rig` both approved, Celery builds `robot_hero_master_v001.usda` and its turntable preview GIF."
+          }
+        },
+        {
+          "name": "Review Model Damaged Variant v1 (Approved)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.expect(pm.response.json().review_status).to.eql('Approved');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "reviewer", "value": "{{reviewer}}", "type": "text" },
+                { "key": "review_comment", "value": "Approved damaged geo variant for VariantSet assembly", "type": "text" },
+                { "key": "review_status", "value": "Approved", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/versions/{{model_damaged_v1}}/review?variant_name=damaged",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "versions", "{{model_damaged_v1}}", "review"],
+              "query": [
+                { "key": "variant_name", "value": "damaged" }
+              ]
+            },
+            "description": "Approve the `damaged` geo variant so it is composed into `VariantSet(\"geo\")` on the next master build."
+          }
+        },
+        {
+          "name": "Review Model Default v2 (Approved)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.expect(pm.response.json().review_status).to.eql('Approved');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "reviewer", "value": "{{reviewer}}", "type": "text" },
+                { "key": "review_comment", "value": "Approved updated default model version", "type": "text" },
+                { "key": "review_status", "value": "Approved", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/versions/{{model_v2}}/review?variant_name=default",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "versions", "{{model_v2}}", "review"],
+              "query": [
+                { "key": "variant_name", "value": "default" }
+              ]
+            },
+            "description": "Approve `model` default v2, enqueueing a subsequent master assembly build for master-to-master diffing."
+          }
+        },
+        {
+          "name": "Review Lookdev Night Variant v1 (Approved)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.expect(pm.response.json().review_status).to.eql('Approved');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "reviewer", "value": "{{reviewer}}", "type": "text" },
+                { "key": "review_comment", "value": "Approved night shading variant", "type": "text" },
+                { "key": "review_status", "value": "Approved", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/lookdev/versions/{{lookdev_night_v1}}/review?variant_name=night",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "lookdev", "versions", "{{lookdev_night_v1}}", "review"],
+              "query": [
+                { "key": "variant_name", "value": "night" }
+              ]
+            },
+            "description": "Approve the `night` shading variant so it is composed into `VariantSet(\"shading\")` in the latest master assembly."
+          }
+        },
+        {
+          "name": "List Asset Departments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Contains model, lookdev, and rig departments', function () {",
+                  "    pm.expect(body.departments).to.include.members(['model', 'lookdev', 'rig']);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments"]
+            },
+            "description": "List all department branches created for `robot_hero`."
+          }
+        },
+        {
+          "name": "List Model Versions (All Variants)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns versions across variants', function () {",
+                  "    pm.expect(body.versions).to.be.an('array').that.is.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/versions",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "versions"]
+            },
+            "description": "List all versions, review histories, and attached dependencies for the `model` department."
+          }
+        },
+        {
+          "name": "List Model Versions (Filter: damaged Variant)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('All returned versions belong to damaged variant', function () {",
+                  "    pm.expect(body.versions).to.be.an('array').that.is.not.empty;",
+                  "    pm.expect(body.versions.every(v => v.variant_name === 'damaged')).to.be.true;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/versions?variant_name=damaged",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "versions"],
+              "query": [
+                { "key": "variant_name", "value": "damaged" }
+              ]
+            },
+            "description": "Filter department versions by `variant_name=damaged`."
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Resolve & Previews",
+      "description": "Consume the latest approved master assembly as a pre-signed manifest, a self-contained USDZ package, and a turntable GIF preview. Requires the Celery master build to have completed.",
+      "item": [
+        {
+          "name": "Resolve Latest Master Manifest",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Manifest exposes master URL, checksums, and variants', function () {",
+                  "    pm.expect(body.master_url).to.be.a('string').and.not.be.empty;",
+                  "    pm.expect(body.master_checksum_sha256).to.be.a('string').with.lengthOf(64);",
+                  "    pm.expect(body.components).to.be.an('array').that.is.not.empty;",
+                  "    pm.expect(body.variants_manifest).to.be.an('object');",
+                  "});",
+                  "if (body.master_version >= 2) {",
+                  "    pm.collectionVariables.set('master_v2', String(body.master_version));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/resolve/manifest",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "resolve", "manifest"]
+            },
+            "description": "Return pre-signed S3 URLs, SHA-256 checksums, and `variants_manifest` for DCC / custom `ArResolver` consumption. Captures the latest `master_version` into `master_v2`."
+          }
+        },
+        {
+          "name": "Resolve & Download Latest USDZ",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Response content type is USDZ', function () {",
+                  "    pm.expect(pm.response.headers.get('Content-Type')).to.include('model/vnd.usdz+zip');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/resolve",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "resolve"]
+            },
+            "description": "Download the latest approved master assembly packaged as a self-contained `.usdz` archive (all variants, dependencies, and proxies)."
+          }
+        },
+        {
+          "name": "Download Turntable Preview GIF",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Response content type is image/gif', function () {",
+                  "    pm.expect(pm.response.headers.get('Content-Type')).to.include('image/gif');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/preview",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "preview"]
+            },
+            "description": "Download the rendered 360-degree Blender turntable GIF preview generated for the latest master assembly."
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - Dependency Graph & Impact",
+      "description": "Inspect forward OpenUSD dependencies via `UsdUtils.ComputeAllDependencies` and reverse blast-radius impact via the indexed `asset_dependency_edges` graph.",
+      "item": [
+        {
+          "name": "Get Dependency Graph (Latest Master)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Graph summary and tree returned', function () {",
+                  "    pm.expect(body.summary).to.be.an('object');",
+                  "    pm.expect(body.layers).to.be.an('array').that.is.not.empty;",
+                  "    pm.expect(body.tree).to.be.an('object');",
+                  "    pm.expect(body.impact).to.be.an('object');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/dependencies/graph?include_tree=true",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "dependencies", "graph"],
+              "query": [
+                { "key": "include_tree", "value": "true" }
+              ]
+            },
+            "description": "Analyze the latest approved master assembly dependency graph, including broken-link diagnostics, cycle detection, and diamond-DAG deduplication."
+          }
+        },
+        {
+          "name": "Get Dependency Graph (Lookdev v1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Graph targets lookdev department version', function () {",
+                  "    pm.expect(body.department).to.eql('lookdev');",
+                  "    pm.expect(body.version_number).to.eql(Number(pm.variables.get('lookdev_v1')));",
+                  "    pm.expect(body.assets).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/dependencies/graph?department_name=lookdev&version_number={{lookdev_v1}}&include_tree=true",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "dependencies", "graph"],
+              "query": [
+                { "key": "department_name", "value": "lookdev" },
+                { "key": "version_number", "value": "{{lookdev_v1}}" },
+                { "key": "include_tree", "value": "true" }
+              ]
+            },
+            "description": "Analyze dependencies for the `lookdev` default v1 layer (verifying `textures/albedo.png`)."
+          }
+        },
+        {
+          "name": "Get Asset Impact (All Masters)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Impact payload structure valid', function () {",
+                  "    pm.expect(body.affected_masters).to.be.an('array');",
+                  "    pm.expect(body.affected_assets).to.be.an('array');",
+                  "    pm.expect(body.affected_scenes).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/impact",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "impact"]
+            },
+            "description": "Return internal affected masters and downstream assets/scenes impacted by updating `robot_hero`."
+          }
+        },
+        {
+          "name": "Get Asset Impact (Model v1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Impact scoped to model v1', function () {",
+                  "    pm.expect(body.target_department).to.eql('model');",
+                  "    pm.expect(body.target_version).to.eql(Number(pm.variables.get('model_v1')));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/impact?department_name=model&version_number={{model_v1}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "impact"],
+              "query": [
+                { "key": "department_name", "value": "model" },
+                { "key": "version_number", "value": "{{model_v1}}" }
+              ]
+            },
+            "description": "Return masters and downstream assets impacted by updating `model` version 1."
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 - Version Diff & Comparison",
+      "description": "Compare geometry deltas, prim-tree hierarchies, material bindings, and side-by-side comparison PNGs between master assemblies or department versions, with optional VariantSet selection.",
+      "item": [
+        {
+          "name": "Diff Master Versions (v1 vs v2)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Diff payload contains geometry, prim_tree, materials, and image info', function () {",
+                  "    pm.expect(body.geometry).to.be.an('object');",
+                  "    pm.expect(body.prim_tree).to.be.an('object');",
+                  "    pm.expect(body.materials).to.be.an('object');",
+                  "    pm.expect(body.side_by_side_image).to.be.an('object');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/diff?v1={{master_v1}}&v2={{master_v2}}&include_tree=true&include_image=true",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "diff"],
+              "query": [
+                { "key": "v1", "value": "{{master_v1}}" },
+                { "key": "v2", "value": "{{master_v2}}" },
+                { "key": "include_tree", "value": "true" },
+                { "key": "include_image", "value": "true" }
+              ]
+            },
+            "description": "Compare two master assembly versions (`master_v1` vs `master_v2`)."
+          }
+        },
+        {
+          "name": "Diff Master Versions with Variants",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Variant selection reflected in diff response', function () {",
+                  "    pm.expect(body.variants).to.deep.include({ geo: 'damaged', shading: 'night' });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/diff?v1={{master_v1}}&v2={{master_v2}}&variants=geo:damaged,shading:night&include_tree=true&include_image=true",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "diff"],
+              "query": [
+                { "key": "v1", "value": "{{master_v1}}" },
+                { "key": "v2", "value": "{{master_v2}}" },
+                { "key": "variants", "value": "geo:damaged,shading:night" },
+                { "key": "include_tree", "value": "true" },
+                { "key": "include_image", "value": "true" }
+              ]
+            },
+            "description": "Compare master versions with active VariantSet selections `geo:damaged,shading:night`."
+          }
+        },
+        {
+          "name": "Download Master Diff Image (PNG)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Response content type is image/png', function () {",
+                  "    pm.expect(pm.response.headers.get('Content-Type')).to.include('image/png');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/diff/image?v1={{master_v1}}&v2={{master_v2}}&variants=geo:damaged,shading:night",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "diff", "image"],
+              "query": [
+                { "key": "v1", "value": "{{master_v1}}" },
+                { "key": "v2", "value": "{{master_v2}}" },
+                { "key": "variants", "value": "geo:damaged,shading:night" }
+              ]
+            },
+            "description": "Download the cached or rendered side-by-side comparison PNG for the selected master versions and variants."
+          }
+        },
+        {
+          "name": "Diff Department Versions (Model v1 vs v2)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Department diff captures geometry changes', function () {",
+                  "    pm.expect(body.department).to.eql('model');",
+                  "    pm.expect(body.geometry.mesh_changes).to.be.an('array').that.is.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/diff?v1={{model_v1}}&v2={{model_v2}}&department_name=model&include_tree=true&include_image=true",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "diff"],
+              "query": [
+                { "key": "v1", "value": "{{model_v1}}" },
+                { "key": "v2", "value": "{{model_v2}}" },
+                { "key": "department_name", "value": "model" },
+                { "key": "include_tree", "value": "true" },
+                { "key": "include_image", "value": "true" }
+              ]
+            },
+            "description": "Compare `model` v1 (`model.usda`) against `model` v2 (`model_damaged.usda`) directly on the department branch."
+          }
+        },
+        {
+          "name": "Download Department Diff Image (Model v1 vs v2)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Response content type is image/png', function () {",
+                  "    pm.expect(pm.response.headers.get('Content-Type')).to.include('image/png');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/diff/image?v1={{model_v1}}&v2={{model_v2}}&department_name=model",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "diff", "image"],
+              "query": [
+                { "key": "v1", "value": "{{model_v1}}" },
+                { "key": "v2", "value": "{{model_v2}}" },
+                { "key": "department_name", "value": "model" }
+              ]
+            },
+            "description": "Download the side-by-side comparison PNG for `model` v1 vs v2."
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 - Validation & Error Handling",
+      "description": "Negative tests verifying OpenUSD sanity checks (`resources/invalid.usda`), asset-type conflicts, immutable review states, and missing-resource responses.",
+      "item": [
+        {
+          "name": "Publish Invalid USD (Expect 400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 400 Bad Request', function () {",
+                  "    pm.response.to.have.status(400);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Validation details array is populated', function () {",
+                  "    pm.expect(body.message).to.eql('File is not correctly formed.');",
+                  "    pm.expect(body.details).to.be.an('array').that.is.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "author", "value": "{{author}}", "type": "text" },
+                { "key": "comment", "value": "Should fail UsdValidation and studio metersPerUnit check", "type": "text" },
+                { "key": "variant_name", "value": "default", "type": "text" },
+                { "key": "generate_proxy", "value": "false", "type": "text" },
+                { "key": "file", "type": "file", "src": "resources/invalid.usda" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/publish",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "publish"]
+            },
+            "description": "Upload `resources/invalid.usda` to confirm `UsdValidation` and `StudioMetersPerUnitMismatch` rejection (`400`)."
+          }
+        },
+        {
+          "name": "Create Asset Type Conflict (Expect 409)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 409 Conflict', function () {",
+                  "    pm.response.to.have.status(409);",
+                  "});",
+                  "pm.expect(pm.response.json().message).to.include('already exists');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{asset_name}}\",\n  \"asset_type\": \"prop\"\n}",
+              "options": {
+                "raw": { "language": "json" }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets"]
+            },
+            "description": "Attempt to recreate `robot_hero` with a conflicting `asset_type` (`prop` instead of `character`)."
+          }
+        },
+        {
+          "name": "Re-Review Approved Version (Expect 400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 400 Bad Request', function () {",
+                  "    pm.response.to.have.status(400);",
+                  "});",
+                  "pm.expect(pm.response.json().message).to.include('not allowed');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "reviewer", "value": "{{reviewer}}", "type": "text" },
+                { "key": "review_comment", "value": "Should fail because Approved is terminal", "type": "text" },
+                { "key": "review_status", "value": "Rejected", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/{{asset_id}}/departments/model/versions/{{model_v1}}/review?variant_name=default",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "{{asset_id}}", "departments", "model", "versions", "{{model_v1}}", "review"],
+              "query": [
+                { "key": "variant_name", "value": "default" }
+              ]
+            },
+            "description": "Verify that immutable terminal review statuses (`Approved`) reject further status transitions."
+          }
+        },
+        {
+          "name": "Get Non-Existent Asset Departments (Expect 404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 404 Not Found', function () {",
+                  "    pm.response.to.have.status(404);",
+                  "});",
+                  "pm.expect(pm.response.json().message).to.include('does not exist');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/assets/999999/departments",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "assets", "999999", "departments"]
+            },
+            "description": "Verify 404 handling for an unknown `asset_id`."
+          }
+        }
+      ]
+    }
+  ]
+}

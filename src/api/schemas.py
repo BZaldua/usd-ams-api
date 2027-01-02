@@ -66,8 +66,11 @@ class VersionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    variant_name: str = "default"
     version_number: int
     storage_key: str
+    generate_proxy: bool = True
+    has_proxy: bool = False
     usd_format: str
     up_axis: str
     meters_per_unit: float
@@ -103,6 +106,7 @@ class AssetResolveManifestResponse(BaseModel):
     preview_url: Optional[str] = None
     components: List[ManifestResourceItem]
     dependencies: List[ManifestResourceItem] = Field(default_factory=list)
+    variants_manifest: dict[str, dict[str, int]] = Field(default_factory=dict)
 
 
 DependencyNodeType = Literal["layer", "asset", "unresolved"]
@@ -116,6 +120,7 @@ class DependencyEdgeResponse(BaseModel):
     authored_path: str
     arc_type: DependencyArcType
     prim_path: Optional[str] = None
+    variant_context: Optional[str] = None
     status: DependencyStatus
 
 
@@ -125,6 +130,7 @@ class BrokenDependencyResponse(BaseModel):
     normalized_path: Optional[str] = None
     arc_type: DependencyArcType
     prim_path: Optional[str] = None
+    variant_context: Optional[str] = None
     reason: Literal["unresolved_usd_path", "missing_in_storage", "non_portable_path"]
 
 
@@ -134,6 +140,7 @@ class DependencyTreeNodeResponse(BaseModel):
     node_type: DependencyNodeType
     arc_type: DependencyArcType
     prim_path: Optional[str] = None
+    variant_context: Optional[str] = None
     status: DependencyStatus
     is_shared: bool = False
     children: List["DependencyTreeNodeResponse"] = Field(default_factory=list)
@@ -271,6 +278,7 @@ class AssetDiffResponse(BaseModel):
     asset_id: int
     asset_name: str
     department: Optional[str] = None
+    variants: Optional[dict[str, str]] = None
     v1: int
     v2: int
     v1_storage_key: str
