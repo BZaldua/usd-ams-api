@@ -40,15 +40,21 @@ class VersionsNotFoundError(AmsError):
         asset_name: str,
         department_name: str,
         version_number: int | None = None,
+        variant_name: str | None = None,
     ):
+        variant_label = (
+            f" (variant '{variant_name}')"
+            if variant_name and variant_name != "default"
+            else ""
+        )
         if version_number is not None:
             msg = (
                 f"Version '{version_number}' for asset '{asset_name}' "
-                f"and department '{department_name}' does not exist."
+                f"and department '{department_name}'{variant_label} does not exist."
             )
         else:
             msg = (
-                f"'{asset_name}' assets' department '{department_name}' "
+                f"'{asset_name}' assets' department '{department_name}'{variant_label} "
                 f"does not have any version."
             )
         super().__init__(msg)

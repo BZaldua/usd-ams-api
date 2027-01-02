@@ -139,6 +139,15 @@ def test_analyze_dependencies_valid_master_without_leaking_temp_paths(tmp_path: 
     assert "./lookdev/textures/albedo.png" in result["assets"]
     assert result["tree"] is not None
 
+    edge_contexts = {
+        e["target_path"]: e.get("variant_context")
+        for e in result["edges"]
+        if e["source_path"] == "./cube_master_v001.usda"
+    }
+    assert edge_contexts["./model/cube_model_v001.usda"] == "geo:default"
+    assert edge_contexts["./lookdev/cube_lookdev_v001.usda"] == "shading:default"
+    assert edge_contexts["./rig/cube_rig_v001.usda"] is None
+
     serialized = str(result)
     assert str(tmp_path).replace("\\", "/") not in serialized
     assert str(tmp_path) not in serialized

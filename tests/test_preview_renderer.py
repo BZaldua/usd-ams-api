@@ -66,3 +66,51 @@ def test_blender_preview_renderer_raises_when_binary_missing(
 
     with pytest.raises(RuntimeError, match="not found"):
         renderer.render_turntable(str(master_usd), str(tmp_path / "out.gif"))
+
+
+def test_blender_proxy_generator_invokes_cli(tmp_path: Path, monkeypatch):
+    from src.preview.proxy_generator import BlenderProxyGenerator
+
+    input_usd = tmp_path / "hero_model.usda"
+    input_usd.write_text("#usda 1.0\n", encoding="utf-8")
+    output_proxy = tmp_path / "hero_model_proxy.usdc"
+
+    monkeypatch.setattr(
+        "src.preview.proxy_generator.shutil.which",
+        lambda exe: "/usr/bin/blender" if exe == "blender" else None,
+    )
+    captured_cmds = []
+
+    def fake_run(cmd, capture_output=True, text=True, timeout=180, check=False):
+        captured_cmds.append(cmd)
+        output_proxy.write_bytes(b"PXR-USDC-proxy")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("src.preview.proxy_generator.subprocess.run", fake_run)
+
+    generator = BlenderProxyGenerator(blender_executable="blender", decimate_ratio=0.15)
+    result = generator.generate_proxy(str(input_usd), str(output_proxy))
+    assert result == str(output_proxy)
+    assert output_proxy.exists()
+    cmd = captured_cmds[0]
+    assert cmd[0] == "/usr/bin/blender"
+    assert "--background" in cmd
+    assert "--input-usd" in cmd
+    assert "--output-usd" in cmd
+    assert "--ratio" in cmd
+    assert cmd[cmd.index("--ratio") + 1] == "0.1500"
+
+
+def test_blender_proxy_generator_raises_when_binary_missing(
+    tmp_path: Path, monkeypatch
+):
+    from src.preview.proxy_generator import BlenderProxyGenerator
+
+    input_usd = tmp_path / "missing_bin.usda"
+    input_usd.write_text("#usda 1.0\n", encoding="utf-8")
+
+    monkeypatch.setattr("src.preview.proxy_generator.shutil.which", lambda _: None)
+    generator = BlenderProxyGenerator(blender_executable="nonexistent-blender")
+
+    with pytest.raises(RuntimeError, match="not found"):
+        generator.generate_proxy(str(input_usd), str(tmp_path / "out_proxy.usdc"))
